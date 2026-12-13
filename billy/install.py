@@ -138,19 +138,55 @@ def uninstall(apply=False):
     return {"uninstall": apply, "files": files}
 
 
-def install_skill(agent):
+def install_skill(agent, upgrade=False):
+    import fcntl
     import shutil
 
+    if agent not in ("codex", "claude"):
+        raise ValueError("Agent must be codex or claude")
     source = Path(__file__).with_name("skill")
     if not source.exists():
         source = Path(__file__).resolve().parents[1] / "skills/billy"
-    target = Path.home() / (".codex/skills/billy" if agent == "codex" else ".claude/skills/billy")
-    if target.exists():
-        raise ValueError(
-            f"Skill already exists; review and remove it before reinstalling: {target}"
-        )
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("scripts", "__pycache__"))
-    return {"agent": agent, "path": str(target)}
+    if not (source / "SKILL.md").is_file():
+        raise ValueError("Bundled Billy skill is missing SKILL.md")
+    agent_dir = Path.home() / (".codex" if agent == "codex" else ".claude")
+    target = agent_dir / "skills/billy"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    with (agent_dir / ".billy-skill-install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if target.is_symlink():
+            raise ValueError(f"Refusing to replace a symlinked skill: {target}")
+        if target.exists() and (not upgrade or not target.is_dir()):
+            raise ValueError(
+                f"Skill already exists; use --upgrade to back up and replace it: {target}"
+            )
+        with tempfile.TemporaryDirectory(prefix=".billy-install-", dir=agent_dir) as temporary:
+            staged = Path(temporary) / "skill"
+            shutil.copytree(source, staged, ignore=shutil.ignore_patterns("scripts", "__pycache__"))
+            if target.exists():
+                # Backups stay outside skills/ so agents cannot discover duplicate instructions.
+                backups = agent_dir / "skill-backups"
+                if backups.is_symlink():
+                    raise ValueError(f"Refusing to use a symlinked backup directory: {backups}")
+                backups.mkdir(mode=0o700, exist_ok=True)
+                backup = Path(tempfile.mkdtemp(prefix="billy-", dir=backups)) / "billy"
+                target.rename(backup)
+            try:
+                staged.rename(target)
+            except BaseException:
+                if backup is not None:
+                    try:
+                        backup.rename(target)
+                    except OSError as failure:
+                        raise OSError(
+                            f"Skill upgrade failed; original skill is preserved at {backup}"
+                        ) from failure
+                raise
+    result = {"agent": agent, "path": str(target)}
+    if backup is not None:
+        result["backup"] = str(backup)
+    return result
 
 
 if __name__ == "__main__":

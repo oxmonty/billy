@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 from pathlib import Path
 import stat
 import subprocess
@@ -55,6 +56,26 @@ class PackageTests(unittest.TestCase):
         path.write_text("[host]\nunknown = 1\n")
         with self.assertRaises(ValidationError):
             load_config(path)
+
+    def test_bare_cli_shows_help_with_multiple_hosts(self):
+        run = Path(self.home.name) / ".local/share/codex-chrome/run"
+        run.mkdir(parents=True, mode=0o700)
+        for name in ("first.sock", "second.sock"):
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(connection.close)
+            connection.bind(str(run / name))
+            (run / name).chmod(0o600)
+            connection.listen(8)
+        result = subprocess.run(
+            [sys.executable, "-m", "billy"], capture_output=True, text=True, timeout=5
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("usage:", result.stdout)
+        self.assertIn("--help", result.stdout)
+        self.assertEqual(result.stderr, "")
+        status, response = self.cli("status")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("Multiple hosts found", response["error"]["message"])
 
     def test_cli_discovery_and_json_errors(self):
         result, response = self.cli("version")
@@ -212,7 +233,9 @@ class PackageTests(unittest.TestCase):
                 {"result": {"text": "ready"}},
             ],
         ) as request:
-            response = workflows.replay(workflow, {"tab": 123}, load_config())
+            response = workflows.replay(
+                workflow, {"tab": 123}, load_config(), socket_path="/test.sock"
+            )
         self.assertEqual(response["result"]["results"], [{"text": "ready"}])
         self.assertEqual(
             [call.args[0]["tool"] for call in request.call_args_list],
@@ -220,7 +243,9 @@ class PackageTests(unittest.TestCase):
         )
         denied = {"error": {"code": "PERMISSION_DENIED", "message": "Site access denied."}}
         with patch("billy.workflows.request", side_effect=[origin, denied]) as request:
-            response = workflows.replay(workflow, {"tab": 123}, load_config())
+            response = workflows.replay(
+                workflow, {"tab": 123}, load_config(), socket_path="/test.sock"
+            )
         self.assertEqual(response["error"]["code"], "PERMISSION_DENIED")
         self.assertEqual(request.call_count, 2)
 

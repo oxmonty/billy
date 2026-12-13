@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .client import request
+from .client import discover, request
 from .registry import tools, validate_arguments, validate_schema
 
 
@@ -189,6 +189,7 @@ def replay(workflow, parameters, config, socket_path=None, timeout=None, dry_run
             }
         }
     deadline = time.monotonic() + (timeout or config.host.timeout)
+    socket_path = discover(socket_path, deadline) if socket_path is None else socket_path
     results = []
     for index, (step, args) in enumerate(steps):
         if time.monotonic() >= deadline:

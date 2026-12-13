@@ -33,7 +33,11 @@ def parser():
     root.add_argument("--format", choices=["json", "markdown"], default="json")
     root.add_argument("--extension-id", default="fgahhfdnbefbjglmhnhpfmcdejppbehh")
     root.add_argument("--install", action="store_true")
-    root.add_argument("--upgrade", action="store_true")
+    root.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Back up and replace an existing skill, or upgrade the native host registration",
+    )
     root.add_argument("--version", action="store_true")
     root.add_argument("--apply", action="store_true")
     root.add_argument("--approve", action="store_true")
@@ -214,6 +218,10 @@ def call(tool, args, options, config):
 
 def main(argv=None):
     try:
+        argv = sys.argv[1:] if argv is None else argv
+        if not argv:
+            parser().print_help()
+            return 0
         options = parser().parse_args(argv)
         config = load_config(options.config)
         command = "version" if options.version else options.command
@@ -274,7 +282,7 @@ def main(argv=None):
         elif command == "skill" and options.subject == "install":
             from .install import install_skill
 
-            response = {"result": install_skill(options.agent)}
+            response = {"result": install_skill(options.agent, upgrade=options.upgrade)}
         elif command == "completion":
             words = " ".join(
                 [

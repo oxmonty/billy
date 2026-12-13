@@ -3,7 +3,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "billybrowser"
+name = "billy"
 version = "0.2.0"
 description = "A local browser bridge for coding agents"
 readme = "README.md"

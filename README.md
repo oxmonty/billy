@@ -1,8 +1,8 @@
-# billy browser
+# billy
 
 A local Chrome extension and Python bridge for AI agents, built out of frustration with browser control that doesn't work out of the box and behaves differently across agent harnesses.
 
-![A Billy tab group in a Chrome window displaying Hacker News](docs/images/billy-browser-hacker-news.png)
+![A Billy tab group in a Chrome window displaying Hacker News](docs/images/billy-hacker-news.png)
 
 > "Open a billy window on Hacker News, and tell me about the top stories"
 
@@ -44,14 +44,21 @@ Requires **Google Chrome 116+** and **Python 3.11+** on macOS or Linux. Windows 
 1. Clone the code into a stable location and install the Python package:
 
    ```bash
-   git clone https://github.com/oxmonty/billybrowser.git
-   cd billybrowser
+   git clone https://github.com/oxmonty/billy.git
+   cd billy
+   make install
+   billy --help
+   ```
+
+   `make install` requires [uv](https://docs.astral.sh/uv/getting-started/installation/) and installs the CLI in an isolated tool environment, linked to this checkout. You can run `billy` from any directory without activating a virtual environment. Keep the checkout available; source edits take effect without reinstalling. If uv warns that its executable directory is missing from PATH, run `uv tool update-shell` and open a new terminal.
+
+   Without uv, use the existing virtual-environment setup instead:
+
+   ```bash
    python3 -m venv .venv
    . .venv/bin/activate
    python -m pip install -e .
    ```
-
-   Alternatively, use `uv sync` and prefix CLI commands with `uv run`. Keep the checkout and installation interpreter available for Chrome.
 
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the checkout's `extension` folder. The extension is named **Billy**, with ID `fgahhfdnbefbjglmhnhpfmcdejppbehh`.
 
@@ -75,11 +82,11 @@ Requires **Google Chrome 116+** and **Python 3.11+** on macOS or Linux. Windows 
    billy skill install --agent claude
    ```
 
-   If the skill directory already exists, review it before replacing it. Other harnesses can use the CLI directly and follow the [skill's tool instructions](skills/billy/SKILL.md).
+   To replace an existing skill, run `billy skill install --agent codex --upgrade` (or `--agent claude`). This replaces the whole skill directory, including obsolete files, and returns a backup path under `~/.codex/skill-backups/` or `~/.claude/skill-backups/`. Backups stay outside the skill search path; custom instructions remain available there. Without `--upgrade`, existing installations are protected. Other harnesses can use the CLI directly and follow the [skill's tool instructions](skills/billy/SKILL.md).
 
-To upgrade, update the package, preview `billy install --upgrade`, then run `billy install --upgrade --apply` and reload the extension. Legacy native host registrations, socket paths and saved site grants remain compatible. The repository's `skills/billy/scripts/` entry points still work after installing the package dependencies. Rename an old `~/.codex/skills/codex-chrome` skill before refreshing it.
+To upgrade, update the package, preview `billy install --upgrade`, then run `billy install --upgrade --apply` and reload the extension. Legacy native host registrations, socket paths and saved site grants remain compatible. The repository's `skills/billy/scripts/` entry points still work after installing the package dependencies. Legacy `codex-chrome` skill folders are left untouched; review and remove them separately if they duplicate Billy instructions.
 
-To uninstall, preview `billy uninstall`, then run `billy uninstall --apply`. Remove the Chrome extension, agent skill and Python package separately. Saved workflows and artifacts under `~/.local/share/billy/` are preserved.
+To uninstall, preview `billy uninstall`, then run `billy uninstall --apply`. Remove the Chrome extension, agent skill and Python package separately (`uv tool uninstall billy` for a `make install` installation). Saved workflows and artifacts under `~/.local/share/billy/` are preserved.
 
 By default, Billy opens a permission popup before reading or acting on a new origin. Choose **Always allow this site** to stop repeated prompts for that exact scheme, host, and port; revoke it later under **Allowed sites**. **Allow once** approves the pending request or coalesced requests for that origin. Closing or denying the popup cancels those requests; unrelated operations can continue. Failed popup creation retries within the original deadline and leaves requests available in the side panel.
 
@@ -115,7 +122,7 @@ billy call read_page --args '{"tabId":123}'
 billy call screenshot --args '{"tabId":123}'
 ```
 
-Use `--socket PATH` to select a host when multiple Chrome profiles are connected. Screenshots return a local path; `--output PATH` chooses a new file without overwriting an existing one. Discovery and connection failures can retry before a request is sent. Browser operations are never blindly repeated; `OUTCOME_UNKNOWN` means a mutation may have completed before its response was lost. Verify page state after actions, and review captured content before sharing it: signed-in pages, HTML, console output, and screenshots may contain private data.
+Running `billy` without arguments shows help. Browser commands offer a numbered host picker in an interactive terminal when multiple hosts are reachable. Use `--socket PATH` to select explicitly or when running from a script or agent. Unreachable stale sockets are ignored; live hosts are preserved. Screenshots return a local path; `--output PATH` chooses a new file without overwriting an existing one. Discovery and connection failures can retry before a request is sent. Browser operations are never blindly repeated; `OUTCOME_UNKNOWN` means a mutation may have completed before its response was lost. Verify page state after actions, and review captured content before sharing it: signed-in pages, HTML, console output, and screenshots may contain private data.
 
 Independent tabs can run concurrently; same-tab mutations and foreground actions remain ordered. Recording is opt-in and visible in the panel. Observations and history stop on affected navigation, revocation or disconnection. Review workflow recordings and use a dry run before replay; registering a generated tool requires explicit approval.
 
@@ -154,6 +161,6 @@ Edit `tools.json`, then run `python scripts/sync_registry.py` to update packaged
 
 ## License
 
-Licensed under the [MIT license](https://github.com/oxmonty/billybrowser/blob/master/LICENSE).
+Licensed under the [MIT license](https://github.com/oxmonty/billy/blob/master/LICENSE).
 
 Bundled Mozilla Readability retains its [Apache-2.0 licence](extension/vendor/Readability.LICENSE.md).

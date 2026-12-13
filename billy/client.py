@@ -5,6 +5,8 @@ import base64
 import os
 from pathlib import Path
 import socket
+import select
+import sys
 import stat
 import tempfile
 import time
@@ -13,18 +15,7 @@ from .protocol import PROTOCOL_VERSION, encode_frame, error, read_frame
 from .registry import tools
 
 
-def discover(explicit=None):
-    if explicit:
-        paths = [Path(explicit)]
-    else:
-        paths = sorted((Path.home() / ".local/share/codex-chrome/run").glob("*.sock"))
-    if not paths:
-        raise ValueError("No host found. Open Chrome and connect the Billy extension first")
-    if len(paths) != 1:
-        raise ValueError(
-            "Multiple hosts found; select one with --socket: " + ", ".join(map(str, paths))
-        )
-    path = paths[0]
+def validate_socket(path):
     info = path.lstat()
     if (
         not stat.S_ISSOCK(info.st_mode)
@@ -40,6 +31,57 @@ def discover(explicit=None):
     ):
         raise ValueError("Host socket directory must be owned by you with mode 0700")
     return path
+
+
+def discover(explicit=None, deadline=None):
+    if explicit:
+        return validate_socket(Path(explicit))
+    deadline = deadline if deadline is not None else time.monotonic() + 185
+    paths = []
+    for path in sorted((Path.home() / ".local/share/codex-chrome/run").glob("*.sock")):
+        try:
+            validate_socket(path)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Host discovery deadline expired")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(min(0.1, remaining))
+                try:
+                    probe.connect(str(path))
+                except socket.timeout:
+                    pass  # A busy listener is not evidence of a stale socket.
+            paths.append(path)
+        except (FileNotFoundError, ConnectionRefusedError):
+            continue
+    if not paths:
+        raise ValueError("No host found. Open Chrome and connect the Billy extension first")
+    if len(paths) == 1:
+        return paths[0]
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        raise ValueError(
+            "Multiple hosts found; select one with --socket: " + ", ".join(map(str, paths))
+        )
+    print("Multiple Billy hosts are running:", file=sys.stderr)
+    for index, path in enumerate(paths, 1):
+        print(f"  {index}) {path}", file=sys.stderr)
+    while True:
+        print(
+            f"Select host [1-{len(paths)}], or q to cancel: ", end="", file=sys.stderr, flush=True
+        )
+        remaining = deadline - time.monotonic()
+        try:
+            if remaining <= 0 or not select.select([sys.stdin], [], [], remaining)[0]:
+                raise TimeoutError("Host selection deadline expired")
+            choice = sys.stdin.readline().strip()
+        except KeyboardInterrupt:
+            raise ValueError("Host selection cancelled") from None
+        if not choice or choice.lower() == "q":
+            raise ValueError("Host selection cancelled")
+        if choice.isascii() and choice.isdigit() and len(choice) <= len(str(len(paths))):
+            index = int(choice)
+            if 1 <= index <= len(paths):
+                return paths[index - 1]
+        print("Enter one of the listed numbers.", file=sys.stderr)
 
 
 def save_screenshot(result, output):
@@ -77,7 +119,8 @@ def request(payload, config, socket_path=None, timeout=None):
     conn = None
     for attempt in range(attempts):
         try:
-            path = discover(socket_path)
+            path = discover(socket_path, deadline)
+            socket_path = path
             conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             conn.settimeout(max(0.001, deadline - time.monotonic()))
             conn.connect(str(path))
@@ -85,6 +128,8 @@ def request(payload, config, socket_path=None, timeout=None):
         except (OSError, ValueError) as exc:
             if conn:
                 conn.close()
+            if isinstance(exc, TimeoutError) and time.monotonic() >= deadline:
+                return error(exc, "REQUEST_TIMEOUT")
             # Discovery ambiguity and unsafe permissions must not be retried.
             if isinstance(exc, ValueError) and not str(exc).startswith("No host found"):
                 raise
@@ -115,7 +160,30 @@ def request(payload, config, socket_path=None, timeout=None):
                 conn.settimeout(remaining)
                 return conn.recv(size)
 
-            return read_frame(receive)
+            response = read_frame(receive)
+            if payload.get("type") == "hello":
+                result = response.get("result")
+                failure = response.get("error", {})
+                legacy = isinstance(failure, dict) and failure.get("message") in (
+                    "Unknown or unsupported tool",
+                    "Invalid tool request.",
+                    "Unknown tool.",
+                )
+                if legacy or (
+                    "result" in response
+                    and (
+                        not isinstance(result, dict)
+                        or type(result.get("protocolVersion")) is not int
+                        or result["protocolVersion"] != PROTOCOL_VERSION
+                    )
+                ):
+                    return error(
+                        "Billy CLI and browser bridge versions do not match. Run "
+                        "billy install --upgrade --apply, then reload Billy from this "
+                        "checkout's extension folder in chrome://extensions and reconnect.",
+                        "PROTOCOL_MISMATCH",
+                    )
+            return response
     except (OSError, EOFError, ValueError) as exc:
         mode = (
             "read"

@@ -76,20 +76,18 @@ class NativeTests(unittest.TestCase):
         self.path = (
             Path(self.home.name) / ".local/share/codex-chrome/run" / f"{self.process.pid}.sock"
         )
-        deadline = time.monotonic() + 5
-        while not self.path.exists():
-            if self.process.poll() is not None:
-                self.fail(self.process.stderr.read().decode())
-            if time.monotonic() > deadline:
-                self.fail("Host did not create its socket")
-            time.sleep(0.01)
+        ready, _, _ = select.select([self.process.stderr], [], [], 5)
+        self.assertTrue(ready, "Host did not report startup")
+        started = self.process.stderr.readline()
+        self.assertEqual(json.loads(started).get("event"), "host_started", started)
+        self.assertTrue(self.path.exists())
 
     def client(self, request):
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.clients.append(conn)
         conn.settimeout(3)
         conn.connect(str(self.path))
         conn.sendall(encode_frame(request))
-        self.clients.append(conn)
         return conn
 
     def chrome_request(self):
@@ -240,6 +238,8 @@ class NativeTests(unittest.TestCase):
         other = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             other.bind(str(self.path.parent / "other.sock"))
+            (self.path.parent / "other.sock").chmod(0o600)
+            other.listen(8)
             result = subprocess.run(
                 [sys.executable, str(NATIVE / "cli.py"), "tabs_context"],
                 env=self.env,
