@@ -98,11 +98,11 @@ export function pageOperation(tool, args, expectedURL, expiresAt, phase) {
     // Only animate here. The worker rechecks cancellation and navigation before dispatching the mutation.
     return new Promise(resolve => setTimeout(() => resolve({ prepared: true }), delay));
   }
-  if (tool === 'inspect_dom' || tool === 'computed_styles') {
+  if (tool === 'inspect' || tool === 'styles') {
     if (typeof args.selector !== 'string' || !args.selector || args.selector.length > 1000) throw new Error('selector must be a CSS selector of at most 1000 characters.');
     const node = document.querySelector(args.selector);
     if (!node) throw new Error('No element matches the selector.');
-    if (tool === 'computed_styles') {
+    if (tool === 'styles') {
       const properties = args.properties ?? ['display', 'visibility', 'color', 'background-color', 'font-size', 'font-family', 'width', 'height', 'margin', 'padding'];
       if (!Array.isArray(properties) || properties.length > 40 || properties.some(name => typeof name !== 'string' || !/^(--)?[a-zA-Z][a-zA-Z0-9-]*$/.test(name) || name.length > 100)) throw new Error('properties must contain up to 40 CSS property names.');
       const styles = getComputedStyle(node);
@@ -116,7 +116,7 @@ export function pageOperation(tool, args, expectedURL, expiresAt, phase) {
     const html = clone.outerHTML;
     return { html: html.slice(0, 50000), truncated: html.length > 50000, note: 'Input value attributes and textarea contents removed; other HTML may contain sensitive data.' };
   }
-  if (tool === 'read_page') {
+  if (tool === 'read') {
     const token = (crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join(''));
     const refs = new Map();
     globalThis.__codexChromeRefs = { token, refs, url: location.href };

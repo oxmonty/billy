@@ -1,4 +1,4 @@
-"""Machine-readable Billy commands, with backwards-compatible tool invocation."""
+"""Browser tools, recording and setup commands with JSON output."""
 
 import argparse
 import json
@@ -30,6 +30,10 @@ def parser():
     root.add_argument("--timeout", type=float)
     root.add_argument("--config")
     root.add_argument("--output")
+    root.add_argument("--recording-dir", help="Parent directory for saved recording runs")
+    root.add_argument(
+        "--recording-expiry-days", type=float, help="Recording run retention in days (default: 3)"
+    )
     root.add_argument("--format", choices=["json", "markdown"], default="json")
     root.add_argument("--extension-id", default="fgahhfdnbefbjglmhnhpfmcdejppbehh")
     root.add_argument("--install", action="store_true")
@@ -115,6 +119,15 @@ def materialize(value, config):
 
 
 def call(tool, args, options, config):
+    recording_settings = None
+    if tool == "stop":
+        from .recording import resolve_recording_settings
+
+        if options.output:
+            raise ValueError("Use --recording-dir for recording runs instead of --output")
+        recording_settings = resolve_recording_settings(
+            options.recording_dir, options.recording_expiry_days
+        )
     from . import workflows
 
     if tool in config.tools.disabled:
@@ -127,9 +140,9 @@ def call(tool, args, options, config):
     if tool not in tools():
         return error(f"Unknown tool: {tool}", "UNKNOWN_TOOL")
     validate_arguments(tool, args)
-    if tool in ("replay_workflow", "generate_tool_from_workflow"):
+    if tool in ("replay", "generate_tool"):
         workflow = workflows.load(args.get("workflow", args.get("path")))
-        if tool == "generate_tool_from_workflow":
+        if tool == "generate_tool":
             return {"result": workflows.register(workflow, args.get("approve", False))}
         return workflows.replay(
             workflow,
@@ -154,7 +167,24 @@ def call(tool, args, options, config):
         from .artifacts import load_host_artifact
 
         response["result"] = load_host_artifact(response["result"].get("artifact"))
-    if tool == "capture_animation" and args.get("filmstrip"):
+    if tool == "stop":
+        from .recording import save_recording
+
+        directory, expiry_days = recording_settings
+        try:
+            return {
+                "result": save_recording(
+                    response["result"], config, directory=directory, expiry_days=expiry_days
+                )
+            }
+        except (OSError, ValueError) as failure:
+            response = error(str(failure), "ARTIFACT_WRITE_FAILED")
+            response["error"].update(
+                recordingId=args["recordingId"],
+                recovery="Fix the storage error and retry stop with the same recordingId before the 60-second stopped-recording retention window expires.",
+            )
+            return response
+    if tool == "animation" and args.get("filmstrip"):
         from .artifacts import save_filmstrip
 
         response["result"]["filmstrip"] = save_filmstrip(response["result"].get("frames"), config)
@@ -175,11 +205,7 @@ def call(tool, args, options, config):
     else:
         response["result"] = materialize(response["result"], config)
         result = response["result"]
-        if (
-            tool == "read_article"
-            and isinstance(result, dict)
-            and result.get("status") != "complete"
-        ):
+        if tool == "article" and isinstance(result, dict) and result.get("status") != "complete":
             code = result.get("errorCode") or (
                 "ARTICLE_PAYWALLED" if result.get("status") == "paywalled" else "ARTICLE_INCOMPLETE"
             )
@@ -192,9 +218,7 @@ def call(tool, args, options, config):
             }
         if options.output:
             content = (
-                result.get("content")
-                if tool == "read_article" and isinstance(result, dict)
-                else result
+                result.get("content") if tool == "article" and isinstance(result, dict) else result
             )
             response["result"] = save_artifact(content, config, options.output)
         elif options.format != "markdown" and len(json.dumps(result)) > 32768:
@@ -338,8 +362,8 @@ def main(argv=None):
                 raise ValueError("--args must be an object")
             response = call(tool, args, options, config)
             if options.format == "markdown" and "result" in response:
-                if tool != "read_article" or options.output:
-                    raise ValueError("Markdown output requires read_article without --output")
+                if tool != "article" or options.output:
+                    raise ValueError("Markdown output requires article without --output")
                 print(response["result"]["content"])
                 return 0
     except (OSError, EOFError, ValueError, TypeError, KeyError) as exc:

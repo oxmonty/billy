@@ -4,6 +4,7 @@ import { TOOLS, registry } from './registry.js';
 import { createScheduler } from './scheduler.js';
 import { createDebugger, observeDebugger } from './capture.js';
 import { instrumentationOperation } from './instrumentation.js';
+import { createRecorder } from './recording.js';
 
 const HOST = 'com.oxmonty.codex_chrome';
 const MAX_PENDING = 20;
@@ -41,6 +42,7 @@ export function createController(api) {
   const operations = new Map();
   const approvals = [];
   const observations = new Map();
+  const recorder = createRecorder({ capture: captureVideoFrame, onChange: () => broadcast() });
   let settings = { permissions: { timeout: 120, popup_retries: 3, retry_delay_ms: 1000 }, browser: { max_pending: 20, group_name: 'Billy', group_color: 'yellow' }, capture: { max_duration_ms: 5000, max_events: 1000 }, screenshot: { quality: 60 }, tools: { disabled: [] }, history: { enabled: false, retention_seconds: 60 } };
   let unsafeBrowsing = false;
   const historyStopped = new Set();
@@ -57,10 +59,10 @@ export function createController(api) {
       try { return originOf(origin) === origin; } catch { return false; }
     }));
   });
-  const state = () => ({ connected: port !== null, pending: pending ? { id: pending.id, origin: pending.origin, tool: pending.tool, tabId: pending.tabId } : null, grants: [...grants].sort(), error, activity: activity.map(item => ({ ...item })), historyError, unsafeBrowsing, observations: observations.size, recordings: [...observations.values()].filter(session => session.recording).map(session => ({ id: session.id, tabId: session.tabId, kind: session.recording })) });
+  const state = () => ({ connected: port !== null, pending: pending ? { id: pending.id, origin: pending.origin, tool: pending.tool, tabId: pending.tabId } : null, grants: [...grants].sort(), error, activity: activity.map(item => ({ ...item })), historyError, unsafeBrowsing, observations: observations.size, videos: recorder.list(), recordings: [...observations.values()].filter(session => session.recording).map(session => ({ id: session.id, tabId: session.tabId, kind: session.recording })) });
   function broadcast() {
     void api.runtime.sendMessage({ type: 'stateChanged', state: state() }).catch(() => {});
-    void api.action.setBadgeText({ text: pending ? '?' : '' }).catch(() => {});
+    void api.action.setBadgeText({ text: pending ? '?' : recorder.list().some(item => item.state === 'recording') ? 'REC' : '' }).catch(() => {});
   }
   function saveActivity() {
     const snapshot = activity.map(item => ({ ...item }));
@@ -83,6 +85,7 @@ export function createController(api) {
     for (const approval of [...approvals]) settleApproval(approval, new Error(message));
     for (const session of observations.values()) void cleanupObservation(session);
     observations.clear();
+    void recorder.discard();
     broadcast();
   }
   const check = (generation) => {
@@ -210,6 +213,28 @@ export function createController(api) {
       return { timestamp: Date.now(), mimeType: 'image/jpeg', data: capture.data };
     } finally { await release(); }
   }
+  async function captureVideoFrame(session) {
+    const generation = { epoch, expiresAt: Math.min(session.deadline, Date.now() + 2000) };
+    let timer;
+    // The recording owns a debugger lease; bound each borrowed capture so stop can release it.
+    const capture = async () => {
+      const tab = await managedTab(session.tabId);
+      check(generation);
+      if (originOf(tab.url) !== session.origin || tab.pendingUrl && originOf(tab.pendingUrl) !== session.origin) throw new Error('Recording left its approved origin.');
+      if (tab.status === 'loading' || tab.pendingUrl && tab.pendingUrl !== tab.url) return null;
+      const frame = await api.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', { format: 'jpeg', quality: Math.min(settings.screenshot.quality, 50), captureBeyondViewport: false });
+      check(generation);
+      await unchanged(tab.id, tab.url, generation);
+      if (typeof frame.data !== 'string' || frame.data.length > 250000) throw Object.assign(new Error('Recording frame exceeds capture limit.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
+      return { mimeType: 'image/jpeg', data: frame.data, timestamp: Date.now() };
+    };
+    try {
+      return await Promise.race([capture(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Recording frame capture timed out.')), Math.max(0, generation.expiresAt - Date.now())); })]);
+    } catch (failure) {
+      if (/Page navigated/.test(failure.message)) return null;
+      throw failure;
+    } finally { clearTimeout(timer); }
+  }
   async function startHistory(tab, origin, generation) {
     if (!settings.history.enabled || historyStopped.has(tab.id) || [...observations.values()].some(session => session.tabId === tab.id && session.recording === 'history')) return;
     const recording = await observeDebugger(api, debuggerSessions, tab.id, origin, ['console', 'network'], settings.capture.max_events, settings.history.retention_seconds * 1000);
@@ -239,8 +264,24 @@ export function createController(api) {
   async function perform(tool, args, generation) {
     await ready;
     check(generation);
-    if (tool === 'tabs_create') return createTab(generation);
-    if (tool === 'tabs_context') {
+    if (['pause', 'resume', 'stop'].includes(tool)) {
+      const session = recorder.get(args.recordingId);
+      if (!session) throw Object.assign(new Error('Unknown visual recording.'), { code: 'INVALID_ARGUMENT' });
+      const current = await managedTab(session.tabId);
+      checkExpectedOrigin(current, generation);
+      if (originOf(current.url) !== session.origin || current.pendingUrl && originOf(current.pendingUrl) !== session.origin) {
+        await recorder.discard(item => item.id === session.id);
+        throw Object.assign(new Error('Recording left its approved origin.'), { code: 'PAGE_CHANGED' });
+      }
+      generation.origin = session.origin;
+      check(generation);
+      const result = await recorder[tool](args.recordingId);
+      check(generation);
+      return result;
+    }
+    if (tool === 'refresh' && args.hard !== undefined && typeof args.hard !== 'boolean') throw Object.assign(new Error('hard must be a boolean.'), { code: 'INVALID_ARGUMENT' });
+    if (tool === 'create_tab') return createTab(generation);
+    if (tool === 'list_tabs') {
       const group = await existingGroup();
       check(generation);
       const tabs = group ? await api.tabs.query({ groupId: group.id }) : [];
@@ -248,14 +289,14 @@ export function createController(api) {
       if (!tabs.length && args.createIfEmpty === true) return { tabs: [await createTab(generation)] };
       return { tabs: tabs.map(tab => ({ tabId: tab.id, url: publicURL(tab.url), active: tab.active })) };
     }
-    if (tool === 'read_article' && args.url !== undefined) {
+    if (tool === 'article' && args.url !== undefined) {
       originOf(args.url);
-      if (settings.tools.disabled.includes('navigate') || args.tabId === undefined && settings.tools.disabled.includes('tabs_create')) throw Object.assign(new Error('Article URL retrieval requires navigation and, without tabId, tab creation.'), { code: 'PERMISSION_DENIED' });
+      if (settings.tools.disabled.includes('navigate') || args.tabId === undefined && settings.tools.disabled.includes('create_tab')) throw Object.assign(new Error('Article URL retrieval requires navigation and, without tabId, tab creation.'), { code: 'PERMISSION_DENIED' });
       const tabId = args.tabId ?? (await createTab(generation)).tabId;
       await perform('navigate', { tabId, url: args.url }, generation);
       await waitForLoad(tabId, generation);
       const { url: requestedUrl, ...extraction } = args;
-      return { ...await perform('read_article', { ...extraction, tabId }, generation), tabId, requestedUrl: publicURL(requestedUrl) };
+      return { ...await perform('article', { ...extraction, tabId }, generation), tabId, requestedUrl: publicURL(requestedUrl) };
     }
     if (args.observationId && observations.has(args.observationId)) {
       const session = observations.get(args.observationId);
@@ -281,8 +322,24 @@ export function createController(api) {
     const origin = originOf(url);
     await approve(origin, tool, tab.id, generation);
     await unchanged(tab.id, url, generation);
+    if (tool === 'start') {
+      const release = await debuggerSessions.acquire(tab.id);
+      try {
+        await unchanged(tab.id, url, generation);
+        const recording = await recorder.start({ tabId: tab.id, origin, durationMs: args.durationMs, fps: args.fps, release });
+        try { check(generation); }
+        catch (failure) { await recorder.discard(session => session.id === recording.recordingId); throw failure; }
+        return recording;
+      } catch (failure) { await release(); throw failure; }
+    }
+    if (tool === 'refresh') {
+      const hard = args.hard ?? false;
+      await api.tabs.reload(tab.id, { bypassCache: hard });
+      check(generation);
+      return { tabId: tab.id, hard, note: 'Refresh started. Read the page separately; redirected origins require their own approval.' };
+    }
     if (!['start_observation', 'record_workflow', 'stop_observation', 'stop_workflow'].includes(tool)) await startHistory(tab, origin, generation);
-    if (tool === 'debug_capture') {
+    if (tool === 'debug') {
       const durationMs = args.durationMs ?? Math.min(2000, settings.capture.max_duration_ms);
       if (!Number.isInteger(durationMs) || durationMs < 100 || durationMs > settings.capture.max_duration_ms) throw new Error('durationMs must be an integer from 100 to 5000.');
       const target = { tabId: tab.id };
@@ -345,8 +402,8 @@ export function createController(api) {
       await unchanged(tab.id, url, generation);
       return { mimeType: 'image/jpeg', data };
     }
-    if (['read_article', 'extract_component', 'capture_animation', 'start_observation', 'get_observation', 'stop_observation', 'get_browser_history', 'record_workflow', 'stop_workflow'].includes(tool)) {
-      if (['capture_animation', 'start_observation', 'record_workflow'].includes(tool)) {
+    if (['article', 'component', 'animation', 'start_observation', 'get_observation', 'stop_observation', 'history', 'record_workflow', 'stop_workflow'].includes(tool)) {
+      if (['animation', 'start_observation', 'record_workflow'].includes(tool)) {
         const maxDuration = tool === 'record_workflow' ? 300000 : args.history ? 60000 : settings.capture.max_duration_ms;
         if (args.durationMs !== undefined && (!Number.isInteger(args.durationMs) || args.durationMs > maxDuration) || args.maxEvents !== undefined && (!Number.isInteger(args.maxEvents) || args.maxEvents > settings.capture.max_events)) throw Object.assign(new Error('Capture exceeds configured duration or event limits.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
         args = { durationMs: tool === 'record_workflow' ? 60000 : maxDuration, maxEvents: settings.capture.max_events, ...args };
@@ -355,9 +412,9 @@ export function createController(api) {
       let results;
       const frames = [];
       let framesTruncated = false;
-      const captureFrames = tool === 'capture_animation' && (args.capture || []).includes('frames');
+      const captureFrames = tool === 'animation' && (args.capture || []).includes('frames');
       let frameLease;
-      if (tool === 'read_article') {
+      if (tool === 'article') {
         await api.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', files: ['vendor/Readability.js'] });
         await unchanged(tab.id, url, generation);
       }
@@ -383,14 +440,14 @@ export function createController(api) {
       await unchanged(tab.id, url, generation);
       if (!results[0] || results[0].error || results[0].result === undefined) throw new Error(results[0]?.error?.message || 'Instrumentation failed.');
       const result = results[0].result;
-      if (tool === 'read_article' && args.fallback && result.status !== 'complete') {
+      if (tool === 'article' && args.fallback && result.status !== 'complete') {
         if (settings.tools.disabled.includes('navigate')) throw Object.assign(new Error('Article fallback requires navigation, which is disabled.'), { code: 'PERMISSION_DENIED' });
         const title = value => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
         for (const candidate of [...new Set(result.alternativeUrls || [])].filter(candidate => candidate !== url).slice(0, 3)) {
           originOf(candidate);
           await perform('navigate', { tabId: tab.id, url: candidate }, generation);
           await waitForLoad(tab.id, generation);
-          const alternative = await perform('read_article', { ...args, selector: undefined, fallback: false }, generation);
+          const alternative = await perform('article', { ...args, selector: undefined, fallback: false }, generation);
           if (title(result.title) && title(alternative.title) === title(result.title) && alternative.status === 'complete') {
             return { ...alternative, originalUrl: result.originalUrl, sourceType: 'publisher_alternative', paywallDetectedOnOriginal: result.paywallDetectedOnOriginal,
               warnings: [...alternative.warnings, 'Selected a page linked by the original publisher with the same title; review attribution.'] };
@@ -404,20 +461,20 @@ export function createController(api) {
         result.framesTruncated = framesTruncated;
         result.warnings = [...(result.warnings || []), 'Visual frames are bounded samples with capture timestamps, not a frame-perfect video.', ...(framesTruncated ? ['Intermediate visual frames stopped at the transport budget.'] : [])];
       }
-      if (tool === 'extract_component' && args.includeScreenshot && result.rect) result.screenshot = await captureFrame(tab.id, url, generation, result.rect);
+      if (tool === 'component' && args.includeScreenshot && result.rect) result.screenshot = await captureFrame(tab.id, url, generation, result.rect);
       if (result.observationId && ['start_observation', 'record_workflow'].includes(tool)) {
         const session = { id: result.observationId, tabId: tab.id, origin, url, debugger: debuggerObservation, recording: tool === 'record_workflow' ? 'workflow' : args.history ? 'history' : null };
         if (!args.history) session.stopTimer = setTimeout(() => { void session.debugger?.stop(); }, Math.min(300000, args.durationMs || 5000));
         if (!args.history) session.timer = setTimeout(() => { observations.delete(result.observationId); void cleanupObservation(session); }, (args.durationMs || 5000) + 60000);
         observations.set(result.observationId, session);
       }
-      const session = observations.get(args.observationId) || (tool === 'get_browser_history' ? [...observations.values()].find(item => item.tabId === tab.id && item.recording === 'history') : null);
+      const session = observations.get(args.observationId) || (tool === 'history' ? [...observations.values()].find(item => item.tabId === tab.id && item.recording === 'history') : null);
       if (session?.debugger) {
         const captured = session.debugger.read();
         if (captured.changed) { observations.delete(args.observationId); await cleanupObservation(session); throw new Error('Page navigated during capture; observations discarded.'); }
-        result.events = [...(result.events || []), ...captured.events.filter(event => tool !== 'get_browser_history' || event.timestamp >= Date.now() - Math.min(60, args.lastSeconds || 30) * 1000 && (!args.streams || args.streams.includes(event.stream)))].sort((a, b) => a.timestamp - b.timestamp);
+        result.events = [...(result.events || []), ...captured.events.filter(event => tool !== 'history' || event.timestamp >= Date.now() - Math.min(60, args.lastSeconds || 30) * 1000 && (!args.streams || args.streams.includes(event.stream)))].sort((a, b) => a.timestamp - b.timestamp);
         result.truncated ||= captured.truncated;
-        if (tool === 'get_browser_history' && args.clear) session.debugger.clear();
+        if (tool === 'history' && args.clear) session.debugger.clear();
       }
       if (['stop_observation', 'stop_workflow'].includes(tool)) { observations.delete(args.observationId); if (session) { clearTimeout(session.timer); clearTimeout(session.stopTimer); await session.debugger?.stop(); } }
       return result;
@@ -437,7 +494,7 @@ export function createController(api) {
     }
     const results = await api.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', func: pageOperation, args: [tool, args, url, generation.expiresAt, 'execute'] });
     check(generation);
-    if (['read_page', 'inspect_dom', 'computed_styles'].includes(tool)) await unchanged(tab.id, url, generation);
+    if (['read', 'inspect', 'styles'].includes(tool)) await unchanged(tab.id, url, generation);
     if (!results[0] || results[0].error || results[0].result === undefined) throw new Error(results[0]?.error?.message || 'Page operation failed.');
     return results[0].result;
   }
@@ -487,7 +544,7 @@ export function createController(api) {
     const generation = { epoch, expectedOrigin: message.expectedOrigin, expiresAt: message.expiresAt, allowUnsafeBrowsing: message.allowUnsafeBrowsing === true };
     operations.set(message.id, generation);
     unsafeBrowsing = generation.allowUnsafeBrowsing;
-    const result = scheduler.run({ tabId: message.args?.tabId ?? observations.get(message.args?.observationId)?.tabId ?? 'global', mode: message.tool === 'read_page' || message.tool === 'read_article' && message.args?.fallback ? 'write' : registry.tools[message.tool]?.mode || 'write', foreground: ['tabs_create', 'click', 'fill', 'key', 'capture_animation'].includes(message.tool) || message.tool === 'read_article' && (message.args?.fallback === true || message.args?.url !== undefined) }, async () => {
+    const result = scheduler.run({ tabId: message.args?.tabId ?? recorder.get(message.args?.recordingId)?.tabId ?? observations.get(message.args?.observationId)?.tabId ?? 'global', mode: message.tool === 'read' || message.tool === 'article' && message.args?.fallback ? 'write' : registry.tools[message.tool]?.mode || 'write', foreground: ['create_tab', 'click', 'fill', 'key', 'animation'].includes(message.tool) || message.tool === 'article' && (message.args?.fallback === true || message.args?.url !== undefined) }, async () => {
       await ready;
       generation.activityId = crypto.randomUUID();
       activity.push({ id: generation.activityId, time: Date.now(), tool: message.tool, status: 'running', origin: null });
@@ -526,6 +583,8 @@ export function createController(api) {
     if (message.type === 'connect') {
       await api.storage.local.set({ autoConnectDisabled: false });
       connect();
+    } else if (message.type === 'discardVideo') {
+      await recorder.discard(session => session.id === message.id);
     } else if (message.type === 'disconnect') {
       await api.storage.local.set({ autoConnectDisabled: true });
       const connection = port;
@@ -571,6 +630,7 @@ export function createController(api) {
       activity = [];
       await saveActivity();
     } else if (message.type === 'revoke') {
+      void recorder.discard(session => session.origin === message.origin);
       grants.delete(message.origin);
       for (const operation of operations.values()) if (operation.origin === message.origin) operation.cancelled = true;
       for (const approval of [...approvals]) if (approval.origin === message.origin) settleApproval(approval, new Error('Site permission revoked; operation canceled.'));
@@ -601,9 +661,14 @@ export function createController(api) {
     if (pending) { pending.closed = true; settleApproval(pending, new Error('Approval window closed; request canceled.')); }
   }
   api.tabs.onUpdated?.addListener((tabId, changes) => {
+    if (changes.url) void recorder.discard(session => {
+      if (session.tabId !== tabId) return false;
+      try { return originOf(changes.url) !== session.origin; } catch { return true; }
+    });
     if (!changes.url && changes.status !== 'loading') return;
     for (const [id, session] of observations) if (session.tabId === tabId) { observations.delete(id); void cleanupObservation(session); }
   });
+  api.tabs.onRemoved?.addListener(tabId => { void recorder.discard(session => session.tabId === tabId); });
   return { request, panel, state, ready, start, windowClosed };
 }
 

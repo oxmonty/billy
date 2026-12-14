@@ -8,10 +8,11 @@ let current = {connected: false, pending: null, grants: [], error: null};
 let busy = false;
 
 const labels = {
-  tabs_context: 'List managed tabs', tabs_create: 'Create a tab',
-  navigate: 'Navigate to this site', read_page: 'Read this page',
+  start: 'Start visual recording', pause: 'Pause visual recording', resume: 'Resume visual recording', stop: 'Save visual recording', refresh: 'Refresh this tab',
+  list_tabs: 'List managed tabs', create_tab: 'Create a tab',
+  navigate: 'Navigate to this site', read: 'Read this page',
   click: 'Click an element', fill: 'Fill a field', key: 'Press a key',
-  screenshot: 'Capture this tab', inspect_dom: 'Inspect page HTML', computed_styles: 'Read computed styles', debug_capture: 'Capture console and network activity',
+  screenshot: 'Capture this tab', inspect: 'Inspect page HTML', styles: 'Read computed styles', debug: 'Capture console and network activity',
 };
 
 function render(state) {
@@ -29,6 +30,15 @@ function render(state) {
     byId('origin').textContent = state.pending.origin;
   }
   byId('recordings').replaceChildren();
+  byId('videos').replaceChildren();
+  for (const video of state.videos || []) {
+    const item = document.createElement('li');
+    item.textContent = `Visual recording · tab ${video.tabId} · ${video.state} · ${video.frameCount} frames `;
+    const discard = document.createElement('button');
+    discard.textContent = 'Discard recording';
+    discard.addEventListener('click', () => send({ type: 'discardVideo', id: video.recordingId }));
+    item.append(discard); byId('videos').append(item);
+  }
   for (const recording of state.recordings || []) {
     const item = document.createElement('li');
     item.textContent = `${recording.kind} · tab ${recording.tabId} `;

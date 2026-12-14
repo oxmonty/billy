@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from billy.config import load_config
 from billy.artifacts import save_artifact
 from billy import workflows
+from billy.registry import registry
 
 
 class PackageTests(unittest.TestCase):
@@ -81,19 +82,56 @@ class PackageTests(unittest.TestCase):
         result, response = self.cli("version")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(response["result"]["protocolVersion"], 1)
-        result, response = self.cli("tools", "describe", "read_page")
+        result, response = self.cli("tools", "describe", "read")
         self.assertEqual(response["result"]["inputSchema"]["required"], ["tabId"])
-        result, response = self.cli("call", "read_page", "--args", '{"tabId":true}')
+        result, response = self.cli("call", "read", "--args", '{"tabId":true}')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(response["error"]["code"], "INVALID_ARGUMENT")
         result, response = self.cli("call", "no_such_tool")
         self.assertEqual(result.returncode, 1)
 
+    def test_tool_discovery_uses_only_new_names(self):
+        result, response = self.cli("tools", "list")
+        self.assertEqual(result.returncode, 0)
+        names = response["result"]
+        for name in ("list_tabs", "create_tab", "read", "inspect", "article", "animation"):
+            self.assertIn(name, names)
+            result, described = self.cli("tools", "describe", name)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(described["result"], registry()["tools"][name])
+        for old in ("tabs_context", "tabs_create", "read_page", "inspect_dom", "read_article"):
+            self.assertNotIn(old, names)
+            result, response = self.cli("call", old)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(response["error"]["code"], "UNKNOWN_TOOL")
+        self.assertNotIn("aliases", registry())
+        path = Path(self.home.name) / "disabled.toml"
+        path.write_text('[tools]\ndisabled = ["list_tabs"]\n')
+        result, response = self.cli("call", "list_tabs", "--config", str(path))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(response["error"]["code"], "UNKNOWN_TOOL")
+        _, response = self.cli("tools", "list", "--config", str(path))
+        self.assertNotIn("list_tabs", response["result"])
+
+    def test_workflow_new_names_preserve_validation(self):
+        value = {
+            "name": "my_tabs",
+            "description": "List tabs",
+            "steps": [{"tool": "list_tabs", "args": {}}],
+        }
+        workflow = workflows.validate(value)
+        with patch.dict(os.environ, {"BILLY_TOOLS__DISABLED": '["list_tabs"]'}):
+            with self.assertRaisesRegex(ValueError, "Tool disabled"):
+                workflows.replay(workflow, {}, load_config(), dry_run=True)
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            workflows.validate(dict(value, name="list_tabs"))
+        for name in ("tabs_context", "replay_workflow", "replay"):
+            with self.assertRaisesRegex(ValueError, "Unsupported workflow step"):
+                workflows.validate(dict(value, steps=[{"tool": name, "args": {}}]))
+
     def test_local_registration_rejects_non_boolean_approval(self):
         value = {"workflow": self.workflow().model_dump(), "approve": "false"}
-        result, response = self.cli(
-            "call", "generate_tool_from_workflow", "--args", json.dumps(value)
-        )
+        result, response = self.cli("call", "generate_tool", "--args", json.dumps(value))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(response["error"]["code"], "INVALID_ARGUMENT")
         self.assertEqual(workflows.registered(), {})
@@ -150,13 +188,13 @@ class PackageTests(unittest.TestCase):
         reference = save_artifact(
             {"frames": [{"mimeType": "image/jpeg", "data": data, "timestamp": 1}]}, config
         )
-        options = parser().parse_args(["call", "capture_animation"])
+        options = parser().parse_args(["call", "animation"])
         with patch(
             "billy.cli.request",
             return_value={"result": {"largeResult": True, "artifact": reference}},
         ):
             response = call(
-                "capture_animation",
+                "animation",
                 {"tabId": 1, "selector": "main", "capture": ["frames"], "filmstrip": True},
                 options,
                 config,
@@ -180,7 +218,7 @@ class PackageTests(unittest.TestCase):
                 },
                 "steps": [
                     {
-                        "tool": "read_page",
+                        "tool": "read",
                         "args": {"tabId": "${tab}"},
                         "expectedOrigin": "https://example.com",
                     }
@@ -239,7 +277,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(response["result"]["results"], [{"text": "ready"}])
         self.assertEqual(
             [call.args[0]["tool"] for call in request.call_args_list],
-            ["tabs_context", "inspect_dom", "inspect_dom", "read_page"],
+            ["list_tabs", "inspect", "inspect", "read"],
         )
         denied = {"error": {"code": "PERMISSION_DENIED", "message": "Site access denied."}}
         with patch("billy.workflows.request", side_effect=[origin, denied]) as request:
@@ -255,9 +293,34 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workflows.replay(self.workflow(), {"tab": "123"}, load_config(), dry_run=True)
         value = self.workflow().model_dump()
-        value["steps"][0]["tool"] = "replay_workflow"
-        with self.assertRaises(ValueError):
-            workflows.validate(value)
+        for tool in ("replay", "start", "pause", "resume", "stop"):
+            value["steps"][0]["tool"] = tool
+            with (
+                self.subTest(tool=tool),
+                self.assertRaisesRegex(ValueError, "Unsupported workflow"),
+            ):
+                workflows.validate(value)
+
+    def test_recording_storage_settings_are_checked_before_stop(self):
+        from billy.cli import call, parser
+
+        options = parser().parse_args(["call", "stop", "--recording-expiry-days", "0"])
+        with patch("billy.cli.request") as request, self.assertRaises(ValueError):
+            call("stop", {"recordingId": "video"}, options, load_config())
+        request.assert_not_called()
+
+    def test_recording_save_failure_returns_retry_handle(self):
+        from billy.cli import call, parser
+
+        options = parser().parse_args(["call", "stop"])
+        with (
+            patch("billy.cli.request", return_value={"result": {}}),
+            patch("billy.recording.save_recording", side_effect=OSError("Disk full")),
+        ):
+            response = call("stop", {"recordingId": "video"}, options, load_config())
+        self.assertEqual(response["error"]["code"], "ARTIFACT_WRITE_FAILED")
+        self.assertEqual(response["error"]["recordingId"], "video")
+        self.assertIn("60-second", response["error"]["recovery"])
 
 
 if __name__ == "__main__":

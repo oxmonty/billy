@@ -150,6 +150,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("billy install --upgrade --apply", failure["message"])
         self.assertIn("reload", failure["message"].lower())
 
+    def test_cli_rejects_old_tool_names_without_sending(self):
+        self.host("live.sock")
+        result = subprocess.run(
+            [sys.executable, "-m", "billy", "call", "tabs_context"],
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["error"]["code"], "UNKNOWN_TOOL")
+        self.assertEqual(self.calls, [])
+
     def test_noninteractive_multiple_hosts_never_prompts(self):
         self.host("first.sock")
         self.host("second.sock")

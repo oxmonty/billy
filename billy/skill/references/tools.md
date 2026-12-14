@@ -2,7 +2,110 @@
 
 Generated from `tools.json`. Run `billy tools describe NAME` for a schema.
 
-## `tabs_context`
+## `start`
+
+Start a bounded silent visual recording of a Billy-managed tab.
+
+Mode: observe. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "tabId": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "durationMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000,
+      "default": 30000
+    },
+    "fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 5
+    }
+  },
+  "required": [
+    "tabId"
+  ],
+  "additionalProperties": false
+}
+```
+
+## `pause`
+
+Pause a visual recording without extending its wall-clock deadline.
+
+Mode: write. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "recordingId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  },
+  "required": [
+    "recordingId"
+  ],
+  "additionalProperties": false
+}
+```
+
+## `resume`
+
+Resume a paused visual recording.
+
+Mode: write. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "recordingId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  },
+  "required": [
+    "recordingId"
+  ],
+  "additionalProperties": false
+}
+```
+
+## `stop`
+
+Stop a visual recording and save a local player with MP4 export.
+
+Mode: write. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "recordingId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  },
+  "required": [
+    "recordingId"
+  ],
+  "additionalProperties": false
+}
+```
+
+## `list_tabs`
 
 List Billy-managed tabs; optionally create a blank tab.
 
@@ -21,7 +124,7 @@ Mode: write. Automatic retry eligible: false.
 }
 ```
 
-## `tabs_create`
+## `create_tab`
 
 Create a blank Billy-managed tab.
 
@@ -63,7 +166,34 @@ Mode: write. Automatic retry eligible: false.
 }
 ```
 
-## `read_page`
+## `refresh`
+
+Start reloading a Billy-managed tab; hard: true bypasses the local cache. Read the page afterward to verify completion and redirects. May resubmit a form; never retry automatically.
+
+Mode: write. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "tabId": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "hard": {
+      "type": "boolean",
+      "default": false,
+      "description": "Bypass the local browser cache when true."
+    }
+  },
+  "required": [
+    "tabId"
+  ],
+  "additionalProperties": false
+}
+```
+
+## `read`
 
 Read bounded visible page text and fresh element references.
 
@@ -85,7 +215,7 @@ Mode: read. Automatic retry eligible: false.
 }
 ```
 
-## `inspect_dom`
+## `inspect`
 
 Inspect a bounded DOM subtree with input values removed.
 
@@ -113,7 +243,7 @@ Mode: read. Automatic retry eligible: true.
 }
 ```
 
-## `computed_styles`
+## `styles`
 
 Read selected computed CSS properties.
 
@@ -286,7 +416,7 @@ Mode: write. Automatic retry eligible: false.
 }
 ```
 
-## `debug_capture`
+## `debug`
 
 Capture bounded console, exception and network metadata.
 
@@ -313,7 +443,7 @@ Mode: observe. Automatic retry eligible: false.
 }
 ```
 
-## `read_article`
+## `article`
 
 Extract article Markdown, attribution and completeness warnings.
 
@@ -373,7 +503,7 @@ Mode: write. Automatic retry eligible: false.
 }
 ```
 
-## `extract_component`
+## `component`
 
 Extract a selected component structure, visual styles and accessibility.
 
@@ -407,7 +537,7 @@ Mode: read. Automatic retry eligible: true.
 }
 ```
 
-## `capture_animation`
+## `animation`
 
 Observe bounded animation metadata, style samples and mutations around a trigger.
 
@@ -601,7 +731,7 @@ Mode: observe. Automatic retry eligible: false.
 }
 ```
 
-## `get_browser_history`
+## `history`
 
 Read the opt-in, bounded page timeline; reports when inactive.
 
@@ -701,7 +831,7 @@ Mode: observe. Automatic retry eligible: false.
 }
 ```
 
-## `replay_workflow`
+## `replay`
 
 Replay or dry-run a validated declarative workflow through existing browser tools.
 
@@ -741,7 +871,7 @@ Mode: write. Automatic retry eligible: false.
 }
 ```
 
-## `generate_tool_from_workflow`
+## `generate_tool`
 
 Validate a local workflow; registration requires explicit approval.
 

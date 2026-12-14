@@ -56,7 +56,7 @@ export async function instrumentationOperation(tool, args, expectedURL, expiresA
     const style = getComputedStyle(node), rect = node.getBoundingClientRect();
     return { selector: selectorFor(node), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, styles: Object.fromEntries(properties.map(key => [key, style.getPropertyValue(key).slice(0, limit)])) };
   };
-  if (tool === 'read_article') {
+  if (tool === 'article') {
     if (args.format !== undefined && !['markdown', 'json'].includes(args.format)) fail('INVALID_ARGUMENT', 'format must be markdown or json.');
     if (args.fallback !== undefined && typeof args.fallback !== 'boolean') fail('INVALID_ARGUMENT', 'fallback must be boolean.');
     const root = args.selector ? select(args.selector) : document.querySelector('article,[role="article"],main,[role="main"]') || document.body;
@@ -108,7 +108,7 @@ export async function instrumentationOperation(tool, args, expectedURL, expiresA
     const alternatives = [...document.querySelectorAll('link[rel="canonical"],link[rel="alternate"]')].map(n => safeURL(n.href)).filter(Boolean).slice(0, 10);
     return { title: (meta('og:title') || extracted?.title || root.querySelector('h1')?.textContent?.trim() || document.title).slice(0, 2000), author: (meta('author') || extracted?.byline || '').slice(0, 2000) || null, publishedAt: (meta('article:published_time') || extracted?.publishedTime || root.querySelector('time[datetime]')?.getAttribute('datetime') || '').slice(0, 100) || null, originalUrl: safeURL(location.href), sourceUrl: safeURL(location.href), canonicalUrl: alternatives[0] || safeURL(location.href), sourceType: 'original', status, wordCount, paywallDetectedOnOriginal: paywall, warnings, content, alternativeUrls: alternatives, ...(status === 'complete' ? {} : { errorCode: paywall ? 'ARTICLE_PAYWALLED' : 'ARTICLE_INCOMPLETE' }) };
   }
-  if (tool === 'extract_component') {
+  if (tool === 'component') {
     const node = select(args.selector);
     if (!node) fail('INVALID_ARGUMENT', 'No element matches the selector.');
     const clone = cleanClone(node), html = clone.outerHTML;
@@ -124,7 +124,7 @@ export async function instrumentationOperation(tool, args, expectedURL, expiresA
   }
   const snapshot = session => ({ observationId: session.id, origin: session.origin, startedAt: session.startedAt, durationMs: Date.now() - session.startedAt, active: session.active, streams: session.streams, events: session.events.slice(), truncated: session.truncated, workflow: session.workflow ? { name: session.name, description: session.description, version: 1, parameters: { type: 'object', properties: session.parameters, required: Object.keys(session.parameters), additionalProperties: false }, steps: session.steps.slice() } : undefined });
   const stop = session => { session.active = false; clearTimeout(session.timer); cancelAnimationFrame(session.frame); session.observer?.disconnect(); for (const [type, listener] of session.listeners) document.removeEventListener(type, listener, true); };
-  if (tool === 'get_browser_history') {
+  if (tool === 'history') {
     const session = [...sessions.values()].find(item => item.history);
     if (!session) return { recording: false, events: [], truncated: false };
     const seconds = bounded(args.lastSeconds, 30, 1, 60);
@@ -143,11 +143,11 @@ export async function instrumentationOperation(tool, args, expectedURL, expiresA
     if (tool !== 'get_observation') sessions.delete(session.id);
     return result;
   }
-  if (['start_observation', 'record_workflow', 'capture_animation'].includes(tool)) {
+  if (['start_observation', 'record_workflow', 'animation'].includes(tool)) {
     for (const [id, session] of sessions) if (!session.active && Date.now() - session.startedAt > 60000) sessions.delete(id);
     if (sessions.size >= 10) fail('CAPTURE_LIMIT_EXCEEDED', 'At most ten observations per page. Stop an existing observation.');
     const durationMs = bounded(args.durationMs, tool === 'record_workflow' ? 60000 : 5000, 100, tool === 'record_workflow' ? 300000 : args.history === true ? 60000 : 5000), maxEvents = bounded(args.maxEvents, 1000, 1, 1000);
-    const streams = args.streams ?? (tool === 'record_workflow' ? ['interaction', 'dom'] : tool === 'capture_animation' && args.capture ? [...new Set(args.capture.flatMap(kind => kind === 'domMutations' ? ['dom'] : ['computedStyles', 'animations'].includes(kind) ? ['animation'] : []))] : ['dom', 'animation']);
+    const streams = args.streams ?? (tool === 'record_workflow' ? ['interaction', 'dom'] : tool === 'animation' && args.capture ? [...new Set(args.capture.flatMap(kind => kind === 'domMutations' ? ['dom'] : ['computedStyles', 'animations'].includes(kind) ? ['animation'] : []))] : ['dom', 'animation']);
     if (!Array.isArray(streams) || streams.some(s => !['dom', 'animation', 'interaction', 'console', 'network', 'navigation'].includes(s))) fail('INVALID_ARGUMENT', 'Unsupported observation stream.');
     if (args.selector) select(args.selector);
     const session = { id: (crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('')), origin: location.origin, startedAt: Date.now(), active: true, streams, events: [], truncated: false, listeners: [], steps: [], workflow: tool === 'record_workflow', history: args.history === true, retentionMs: bounded(args.retentionMs, 60000, 1000, 60000), bytes: 0, name: args.name || 'recorded_workflow', description: args.description || 'Recorded browser interactions', parameters: tool === 'record_workflow' ? { tabId: { type: 'integer', description: 'Billy-managed tab in the recorded origin.' } } : {} };
@@ -201,7 +201,7 @@ export async function instrumentationOperation(tool, args, expectedURL, expiresA
     };
     if (streams.includes('animation')) sample();
     if (!session.history) session.timer = setTimeout(() => stop(session), Math.min(durationMs, expiresAt - Date.now()));
-    if (tool !== 'capture_animation') return snapshot(session);
+    if (tool !== 'animation') return snapshot(session);
     const initialNode = args.selector ? select(args.selector) : document.body;
     const initialState = initialNode ? describe(initialNode) : null;
     try {

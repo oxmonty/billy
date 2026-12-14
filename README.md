@@ -10,28 +10,39 @@ A local Chrome extension and Python bridge for AI agents, built out of frustrati
 
 Billy manages its own reusable yellow tab group and exposes these commands through a local Python CLI. The included skill connects them to Codex and Claude Code; other harnesses can call the same CLI. No model account, subscription, hosted relay, or third-party browser bridge is required.
 
-| Tool | Parameters | What it does |
-| --- | --- | --- |
-| `tabs_context` | `createIfEmpty`: optional boolean, default `false` | Lists Billy tabs and their IDs; optionally creates a blank tab when none exist. |
-| `tabs_create` | None | Creates a blank tab in the Billy group and returns its `tabId`. |
-| `navigate` | `tabId`: integer, `url`: HTTP(S) URL | Starts navigation; read the page afterward to verify loading and redirects. |
-| `read_page` | `tabId`: integer | Returns visible main-frame text, interactive elements with references, and a `truncated` flag. |
-| `click` | `tabId`: integer, `ref` or `selector`: string | Clicks an element from the latest page read. |
-| `fill` | `tabId`: integer, `ref` or `selector`: string, `value`: string | Fills a supported input, textarea, select, or editable element and emits input/change events. |
-| `key` | `tabId`: integer, `key`: string | Sends a supported key to the focused element; Enter submits its form when applicable. |
-| `screenshot` | `tabId`: integer | Captures the viewport and returns a private local image path. |
-| `inspect_dom` | `tabId`: integer, `selector`: CSS selector | Returns up to 50,000 characters of matching HTML, with input value attributes and textarea contents removed. |
-| `computed_styles` | `tabId`: integer, `selector`: CSS selector, `properties`: optional string array | Reads up to 40 CSS properties; defaults to common layout and text styles. |
-| `debug_capture` | `tabId`: integer, `durationMs`: optional integer, default `2000` | Captures up to 100 console, exception, and network events over 100–5,000 ms. |
-| `read_article` | `tabId`: integer or `url`: HTTP(S) URL, `fallback`: optional boolean | Extracts article Markdown and attribution, with explicit completeness warnings and optional approved publisher-linked alternatives. |
-| `start_observation`, `get_observation`, `stop_observation` | Start with `tabId` and optional `streams`; retrieve or stop with `observationId` | Records bounded page events while other browser interactions run. |
-| `capture_animation` | `tabId`: integer, `selector`: CSS selector, optional `trigger`, `durationMs`, `capture`, `filmstrip` | Captures animation metadata, style samples and optional visual frames or an SVG filmstrip. |
-| `get_browser_history` | `tabId`: integer, optional `lastSeconds`, `streams`, `clear` | Retrieves an opt-in rolling timeline from an approved managed tab; reports when recording was inactive. |
-| `extract_component` | `tabId`: integer, `selector`: CSS selector, optional `includeStyles`, `includeScreenshot` | Extracts current component structure, styles, dimensions, accessibility and an optional screenshot. |
-| `record_workflow`, `stop_workflow` | Start with `tabId`; stop with `observationId` | Records same-document interactions as declarative JSON with parameterized input values. |
-| `replay_workflow`, `generate_tool_from_workflow` | `workflow`: object or `path`: local JSON file, plus tool-specific options | Validates and replays workflows, or previews tool registration requiring explicit approval. |
+| Name | Description |
+| --- | --- |
+| [start](extension/recording.js) | Starts a silent visual recording of a Billy-managed tab. |
+| [pause](extension/recording.js) | Pauses visual recording without extending its deadline. |
+| [resume](extension/recording.js) | Resumes a paused visual recording. |
+| [stop](extension/recording.js) | Stops visual recording and saves a local player with MP4 export. |
+| [list_tabs](extension/worker.js) | Lists Billy-managed tabs and their IDs. |
+| [create_tab](extension/worker.js) | Creates a blank tab in Billy's tab group. |
+| [navigate](extension/worker.js) | Navigates a managed tab to an approved HTTP(S) URL. |
+| [refresh](extension/worker.js) | Reloads a tab, bypassing the local cache when `hard` is `true`. |
+| [read](extension/page.js) | Reads visible page text and returns fresh references to interactive elements. |
+| [inspect](extension/page.js) | Reads a selected DOM subtree with input values removed. |
+| [styles](extension/page.js) | Reads selected computed CSS properties. |
+| [screenshot](extension/worker.js) | Saves a viewport screenshot to a private local file. |
+| [click](extension/page.js) | Clicks an element by selector or page reference. |
+| [fill](extension/page.js) | Fills an input, select, textarea or editable element. |
+| [key](extension/page.js) | Sends a supported key to the focused element. |
+| [debug](extension/worker.js) | Captures bounded console, exception and network information. |
+| [article](extension/instrumentation.js) | Extracts article Markdown, attribution and completeness warnings. |
+| [component](extension/instrumentation.js) | Inspects a component's structure, appearance and accessibility. |
+| [animation](extension/instrumentation.js) | Captures animation metadata, style samples and optional visual frames. |
+| [start_observation](extension/instrumentation.js) | Starts collecting bounded page events in an approved tab. |
+| [get_observation](extension/instrumentation.js) | Retrieves events from an observation session. |
+| [stop_observation](extension/instrumentation.js) | Stops an observation session and returns its events. |
+| [history](extension/instrumentation.js) | Reads an opt-in rolling timeline of recent page events. |
+| [record_workflow](extension/instrumentation.js) | Records same-document interactions as a declarative workflow. |
+| [stop_workflow](extension/instrumentation.js) | Stops workflow recording and returns its definition. |
+| [replay](billy/workflows.py) | Replays or dry-runs a validated workflow through Billy tools. |
+| [generate_tool](billy/workflows.py) | Previews or registers a workflow as a local tool with explicit approval. |
 
 These are CLI commands with JSON arguments, not individually registered MCP tools. Responses contain `result` or `error.code` and `error.message`; errors exit nonzero. Use returned tab IDs and fresh element references: another read or navigation invalidates old references.
+
+The simplified names replace the previous tool names without aliases. Reload the extension, refresh installed agent skills, and update saved workflow definitions to use the names above.
 
 Supported keys: `Enter`, `Escape`, `Tab`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Backspace`, `Delete`, `Home`, and `End`. Synthetic key events do not perform native editing or Tab focus changes. Billy does not expose arbitrary JavaScript, iframe interactions, uploads, general-purpose downloads, or desktop control. Debug capture observes current activity, not historical logs, and omits network headers, bodies, and cookies.
 
@@ -115,10 +126,11 @@ Billy creates or reuses its tab group in Chrome; it does not create a separate b
 For direct CLI use after installation:
 
 ```bash
-billy call tabs_context --args '{"createIfEmpty":true}'
+billy call list_tabs --args '{"createIfEmpty":true}'
 # Replace 123 with the returned tabId.
 billy call navigate --args '{"tabId":123,"url":"https://news.ycombinator.com/"}'
-billy call read_page --args '{"tabId":123}'
+billy call read --args '{"tabId":123}'
+billy call refresh --args '{"tabId":123,"hard":true}'
 billy call screenshot --args '{"tabId":123}'
 ```
 
@@ -126,14 +138,32 @@ Running `billy` without arguments shows help. Browser commands offer a numbered 
 
 Independent tabs can run concurrently; same-tab mutations and foreground actions remain ordered. Recording is opt-in and visible in the panel. Observations and history stop on affected navigation, revocation or disconnection. Review workflow recordings and use a dry run before replay; registering a generated tool requires explicit approval.
 
+To record the visible tab and save a web player:
+
+```bash
+billy call start --args '{"tabId":123,"durationMs":30000,"fps":5}'
+# Replace RECORDING_ID with the returned recordingId.
+billy call pause --args '{"recordingId":"RECORDING_ID"}'
+billy call resume --args '{"recordingId":"RECORDING_ID"}'
+billy call stop --args '{"recordingId":"RECORDING_ID"}'
+```
+
+Open the returned `player.path` in Chrome to play, pause or seek the recording. **Export MP4** encodes it at playback speed; keep the player visible until it finishes. Export requires a browser with a supported MP4 encoder. The browser chooses the downloaded MP4's location according to its download settings.
+
+Stopped frames remain available for 60 seconds so you can retry `stop` if saving fails. Retrieving them does not extend that window. Use **Discard recording** in the extension panel to release them sooner.
+
+Visual recordings contain silent screenshot samples, not audio or frame-perfect video. Defaults are 5 frames per second and a 30-second wall-clock limit; options allow 1–10 FPS and up to 60 seconds, including pauses. The 1.5-million-character frame budget can end a recording sooner. Same-origin navigation can continue recording; crossing origins, revoking access, closing the tab or disconnecting discards it. Event observations and declarative workflows are separate tools.
+
+Players are saved under `~/.billy/tmp/run/{id}/player.html` with a default expiry of three days. On `stop`, use `--recording-dir ROOT` and `--recording-expiry-days DAYS` to override the location and expiry, or set `BILLY_RECORDING_DIR` and `BILLY_RECORDING_EXPIRY_DAYS`; CLI flags take precedence. `stop` rejects `--output`. Saving another recording cleans up expired owned runs in the selected directory; no cleanup runs in the background. Downloaded MP4 files are separate and are not deleted by Billy. Recording and export require neither Playwright nor FFmpeg at runtime.
+
 To discover and use the new inspection tools:
 
 ```bash
 billy version
 billy tools list
-billy tools describe read_article
-billy call read_article --args '{"tabId":123}' --format markdown
-billy call extract_component --args '{"tabId":123,"selector":"main","includeScreenshot":true}'
+billy tools describe article
+billy call article --args '{"tabId":123}' --format markdown
+billy call component --args '{"tabId":123,"selector":"main","includeScreenshot":true}'
 ```
 
 The [skill](skills/billy/SKILL.md) includes agent instructions; [architecture and configuration](docs/architecture.md) explain the bridge, permissions and artifact retention. See [demonstrations](docs/demonstrations.md) for practical examples, [roadmap status](docs/roadmap-status.md) for remaining work and [privacy and release preparation](docs/privacy.md) for distribution details.

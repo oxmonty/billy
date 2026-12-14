@@ -50,7 +50,7 @@ class InstrumentationBrowserTests(unittest.TestCase):
             + "Useful prose. " * 150
             + '</p><blockquote>A quotation</blockquote><input value="secret"><a href="https://example.test/source">Source</a></article>'
         )
-        article = self.call(page, "read_article")
+        article = self.call(page, "article")
         self.assertEqual(article["status"], "complete")
         self.assertEqual(article["author"], "Writer")
         self.assertIn("# Heading", article["content"])
@@ -61,21 +61,21 @@ class InstrumentationBrowserTests(unittest.TestCase):
         page.locator("article").evaluate(
             '(node) => node.innerHTML = "<p>Preview. Subscribe to continue</p>"'
         )
-        article = self.call(page, "read_article")
+        article = self.call(page, "article")
         self.assertEqual(article["status"], "paywalled")
         self.assertEqual(article["errorCode"], "ARTICLE_PAYWALLED")
         page.locator("article").evaluate(
             '(node) => node.innerHTML = "<p>A short legitimate notice.</p>"'
         )
-        self.assertEqual(self.call(page, "read_article")["status"], "uncertain")
+        self.assertEqual(self.call(page, "article")["status"], "uncertain")
 
     def test_component_redaction_and_bounds(self):
         page = self.page(
             '<div id="toolbar" style="--accent: red; display:flex"><button aria-label="Save">Save</button><input type="password" value="secret"><script>secretToken=1</script></div>'
         )
-        component = self.call(page, "extract_component", {"selector": "#toolbar"})
+        component = self.call(page, "component", {"selector": "#toolbar"})
         self.assertNotIn("secret", component["html"])
-        secret = self.call(page, "extract_component", {"selector": "input"})
+        secret = self.call(page, "component", {"selector": "input"})
         self.assertNotIn("secret", secret["html"])
         self.assertEqual(component["styles"]["display"], "flex")
         self.assertEqual(component["designTokens"]["--accent"], "red")
@@ -116,7 +116,7 @@ class InstrumentationBrowserTests(unittest.TestCase):
         )
         result = self.call(
             page,
-            "capture_animation",
+            "animation",
             {
                 "selector": "#modal",
                 "trigger": {"type": "click", "selector": "#show"},
@@ -133,36 +133,36 @@ class InstrumentationBrowserTests(unittest.TestCase):
 
     def test_history_ring_retention_and_explicit_cleanup(self):
         page = self.page("<main>Public content</main>")
-        self.assertFalse(self.call(page, "get_browser_history")["recording"])
+        self.assertFalse(self.call(page, "history")["recording"])
         self.call(page, "start_observation", {"history": True, "streams": ["dom"], "maxEvents": 2})
         for i in range(4):
             page.locator("main").evaluate('(node, i) => node.className = "state" + i', i)
-        result = self.call(page, "get_browser_history")
+        result = self.call(page, "history")
         self.assertTrue(result["recording"])
         self.assertTrue(result["truncated"])
         self.assertEqual(len(result["events"]), 2)
         self.assertTrue(page.evaluate("[...__billyObservations.values()][0].timer === undefined"))
         page.evaluate("window.originalNow = Date.now; Date.now = () => originalNow() + 61000")
-        self.assertEqual(self.call(page, "get_browser_history")["events"], [])
+        self.assertEqual(self.call(page, "history")["events"], [])
         self.call(page, "stop_observation", {"all": True})
-        self.assertFalse(self.call(page, "get_browser_history")["recording"])
+        self.assertFalse(self.call(page, "history")["recording"])
 
     def test_hidden_article_content_is_not_extracted(self):
         page = self.page(
             '<article><p>Public preview.</p><div style="display:none">hidden paid content</div><p>Subscribe to continue</p></article>'
         )
-        result = self.call(page, "read_article")
+        result = self.call(page, "article")
         self.assertEqual(result["status"], "paywalled")
         self.assertNotIn("hidden paid content", result["content"])
         page.locator("article").evaluate('(node) => node.style.display = "none"')
-        self.assertEqual(self.call(page, "read_article")["status"], "unavailable")
+        self.assertEqual(self.call(page, "article")["status"], "unavailable")
 
     def test_animation_exports_observed_keyframes_as_approximate_css(self):
         page = self.page('<div id="box">Box</div>')
         page.evaluate(
             "document.querySelector('#box').animate([{opacity: '0', transform: 'scale(0.8)'}, {opacity: '1', transform: 'scale(1)'}], {duration: 1000, fill: 'both'})"
         )
-        result = self.call(page, "capture_animation", {"selector": "#box", "durationMs": 100})
+        result = self.call(page, "animation", {"selector": "#box", "durationMs": 100})
         self.assertTrue(result["cssApproximate"])
         self.assertIn("@keyframes billy-observed-1", result["approximateCSS"])
         self.assertIn("opacity: 0", result["approximateCSS"])
@@ -174,7 +174,7 @@ class InstrumentationBrowserTests(unittest.TestCase):
             + "Useful article prose. " * 150
             + "</p></article></main>"
         )
-        result = self.call(page, "read_article", {"selector": "main"})
+        result = self.call(page, "article", {"selector": "main"})
         self.assertEqual(result["status"], "complete")
         self.assertFalse(result["paywallDetectedOnOriginal"])
 
@@ -182,10 +182,10 @@ class InstrumentationBrowserTests(unittest.TestCase):
         page = self.page("<main>Content</main>")
         self.call(page, "start_observation", {"history": True, "streams": ["dom"], "maxEvents": 1})
         page.locator("main").evaluate('(node) => node.className = "first"')
-        self.call(page, "get_browser_history", {"clear": True})
+        self.call(page, "history", {"clear": True})
         self.assertEqual(page.evaluate("[...__billyObservations.values()][0].bytes"), 0)
         page.locator("main").evaluate('(node) => node.className = "second"')
-        result = self.call(page, "get_browser_history")
+        result = self.call(page, "history")
         self.assertEqual(len(result["events"]), 1)
         self.assertFalse(result["truncated"])
 
@@ -194,7 +194,7 @@ class InstrumentationBrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "hidden, inert or disabled"):
             self.call(
                 page,
-                "capture_animation",
+                "animation",
                 {"selector": "#action", "durationMs": 100, "trigger": {"type": "click"}},
             )
         self.assertIsNone(page.evaluate("window.clicked"))
@@ -230,4 +230,4 @@ class InstrumentationBrowserTests(unittest.TestCase):
         session = self.call(page, "record_workflow", {"durationMs": 300000})
         self.call(page, "stop_workflow", {"observationId": session["observationId"]})
         with self.assertRaisesRegex(Exception, "Expected an integer"):
-            self.call(page, "capture_animation", {"selector": "button", "durationMs": 300000})
+            self.call(page, "animation", {"selector": "button", "durationMs": 300000})

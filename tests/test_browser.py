@@ -34,14 +34,14 @@ class BrowserTests(unittest.TestCase):
         call = (
             "(args) => pageOperation(args.tool, args.args || {}, location.href, Date.now() + 5000)"
         )
-        first = page.evaluate(call, {"tool": "read_page"})
+        first = page.evaluate(call, {"tool": "read"})
         self.assertIn("Example", first["text"])
         self.assertNotIn("secret", str(first))
         ref = next(item["ref"] for item in first["elements"] if item["label"] == "Search")
         page.evaluate(call, {"tool": "fill", "args": {"ref": ref, "value": "query"}})
         self.assertEqual(page.locator('[aria-label="Search"]').input_value(), "query")
-        page.evaluate(call, {"tool": "read_page"})
+        page.evaluate(call, {"tool": "read"})
         with self.assertRaisesRegex(Exception, "Stale"):
             page.evaluate(call, {"tool": "click", "args": {"ref": ref}})
-        dom = page.evaluate(call, {"tool": "inspect_dom", "args": {"selector": "main"}})
+        dom = page.evaluate(call, {"tool": "inspect", "args": {"selector": "main"}})
         self.assertNotIn("secret", dom["html"])

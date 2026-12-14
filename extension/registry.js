@@ -2,7 +2,110 @@
 export const registry = {
   "version": 1,
   "tools": {
-    "tabs_context": {
+    "start": {
+      "description": "Start a bounded silent visual recording of a Billy-managed tab.",
+      "category": "recording",
+      "mode": "observe",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 60000,
+            "default": 30000
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 5
+          }
+        },
+        "required": [
+          "tabId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "pause": {
+      "description": "Pause a visual recording without extending its wall-clock deadline.",
+      "category": "recording",
+      "mode": "write",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recordingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "recordingId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "resume": {
+      "description": "Resume a paused visual recording.",
+      "category": "recording",
+      "mode": "write",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recordingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "recordingId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "stop": {
+      "description": "Stop a visual recording and save a local player with MP4 export.",
+      "category": "recording",
+      "mode": "write",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recordingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "recordingId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "list_tabs": {
       "description": "List Billy-managed tabs; optionally create a blank tab.",
       "category": "tabs",
       "mode": "write",
@@ -19,7 +122,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "tabs_create": {
+    "create_tab": {
       "description": "Create a blank Billy-managed tab.",
       "category": "tabs",
       "mode": "write",
@@ -59,7 +162,34 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "read_page": {
+    "refresh": {
+      "description": "Start reloading a Billy-managed tab; hard: true bypasses the local cache. Read the page afterward to verify completion and redirects. May resubmit a form; never retry automatically.",
+      "category": "tabs",
+      "mode": "write",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hard": {
+            "type": "boolean",
+            "default": false,
+            "description": "Bypass the local browser cache when true."
+          }
+        },
+        "required": [
+          "tabId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "read": {
       "description": "Read bounded visible page text and fresh element references.",
       "category": "inspection",
       "mode": "read",
@@ -81,7 +211,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "inspect_dom": {
+    "inspect": {
       "description": "Inspect a bounded DOM subtree with input values removed.",
       "category": "inspection",
       "mode": "read",
@@ -109,7 +239,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "computed_styles": {
+    "styles": {
       "description": "Read selected computed CSS properties.",
       "category": "inspection",
       "mode": "read",
@@ -282,7 +412,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "debug_capture": {
+    "debug": {
       "description": "Capture bounded console, exception and network metadata.",
       "category": "observation",
       "mode": "observe",
@@ -309,7 +439,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "read_article": {
+    "article": {
       "description": "Extract article Markdown, attribution and completeness warnings.",
       "category": "article",
       "mode": "write",
@@ -369,7 +499,7 @@ export const registry = {
         ]
       }
     },
-    "extract_component": {
+    "component": {
       "description": "Extract a selected component structure, visual styles and accessibility.",
       "category": "inspection",
       "mode": "read",
@@ -403,7 +533,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "capture_animation": {
+    "animation": {
       "description": "Observe bounded animation metadata, style samples and mutations around a trigger.",
       "category": "observation",
       "mode": "write",
@@ -597,7 +727,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "get_browser_history": {
+    "history": {
       "description": "Read the opt-in, bounded page timeline; reports when inactive.",
       "category": "observation",
       "mode": "read",
@@ -697,7 +827,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "replay_workflow": {
+    "replay": {
       "description": "Replay or dry-run a validated declarative workflow through existing browser tools.",
       "category": "workflow",
       "mode": "write",
@@ -737,7 +867,7 @@ export const registry = {
         "additionalProperties": false
       }
     },
-    "generate_tool_from_workflow": {
+    "generate_tool": {
       "description": "Validate a local workflow; registration requires explicit approval.",
       "category": "workflow",
       "mode": "write",

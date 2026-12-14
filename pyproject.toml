@@ -27,7 +27,7 @@ browser = ["playwright>=1.49"]
 packages = ["billy"]
 
 [tool.setuptools.package-data]
-billy = ["*.json", "*.toml", "skill/**/*", "skill/*"]
+billy = ["*.json", "*.toml", "*.html", "skill/**/*", "skill/*"]
 
 [tool.ruff]
 target-version = "py311"

@@ -34,12 +34,14 @@ function fixture(saved = {}) {
     windows: { create: async () => ({ id: 10 }), remove: async () => {} },
     tabGroups: { get: async id => { if (!group || group.id !== id) throw Error('Missing group'); return group; }, update: async (id, value) => { group = { ...group, id, ...value }; } },
     tabs: {
+      onUpdated: event(), onRemoved: event(),
       get: async id => { if (!tabs.has(id)) throw Error('Missing tab'); return { ...tabs.get(id) }; },
       query: async ({ groupId }) => [...tabs.values()].filter(tab => tab.groupId === groupId),
       create: async options => { const tab = { id: 3, groupId: -1, ...options }; tabs.set(3, tab); return tab; },
       group: async options => { const id = options.groupId || 8; for (const tabId of options.tabIds) tabs.get(tabId).groupId = id; return id; },
       remove: async id => tabs.delete(id),
       update: async (id, options) => { calls.push(['navigate', options]); Object.assign(tabs.get(id), options); },
+      reload: async (id, options) => { calls.push(['reload', id, options]); },
     },
     scripting: { executeScript: async options => { calls.push(['script', options]); return [{ result: { text: 'safe' } }]; } },
     debugger: { onEvent: event(), attach: async () => calls.push(['attach']), sendCommand: async () => ({ data: 'image' }), detach: async () => calls.push(['detach']) },
@@ -63,9 +65,118 @@ test('origins are exact and URL metadata removes secrets', () => {
   assert.equal(publicURL('https://user:pass@example.com/a?token=secret#password'), 'https://example.com/a?token=%5Bredacted%5D');
 });
 
+test('refresh reloads the approved managed tab with optional cache bypass', async () => {
+  for (const hard of [undefined, false, true]) {
+    const f = fixture();
+    const result = f.controller.request({ id: 1, tool: 'refresh', args: { tabId: 1, ...(hard === undefined ? {} : { hard }) } });
+    await approve(f);
+    assert.equal((await result).result.hard, hard === true);
+    assert.deepEqual(f.calls.filter(([name]) => name === 'reload'), [['reload', 1, { bypassCache: hard === true }]]);
+    assert.equal(f.calls.some(([name]) => name === 'script'), false);
+  }
+});
+
+test('refresh rejects invalid hard values and unmanaged tabs before approval', async () => {
+  const f = fixture();
+  for (const hard of ['true', 1, null]) {
+    const response = await f.controller.request({ id: 1, tool: 'refresh', args: { tabId: 1, hard } });
+    assert.equal(response.error.code, 'INVALID_ARGUMENT');
+  }
+  assert.match((await f.controller.request({ id: 2, tool: 'refresh', args: { tabId: 2 } })).error.message, /managed/);
+  assert.equal(f.controller.state().pending, null);
+  assert.equal(f.calls.some(([name]) => name === 'reload'), false);
+});
+
+test('refresh never reloads after denied approval, navigation or cancellation', async () => {
+  for (const action of ['deny', 'navigate', 'cancel']) {
+    const f = fixture();
+    const result = f.controller.request({ id: 1, tool: 'refresh', args: { tabId: 1 } });
+    await tick();
+    if (action === 'navigate') f.tabs.get(1).url = 'https://other.example/';
+    if (action === 'cancel') await f.controller.request({ type: 'cancel', id: 1 });
+    else await approve(f, action === 'deny' ? 'deny' : 'once');
+    assert.ok((await result).error);
+    assert.equal(f.calls.some(([name]) => name === 'reload'), false);
+  }
+});
+
+test('refresh does not retry a failed reload', async () => {
+  const f = fixture({ codexOrigins: ['https://example.com'] });
+  let attempts = 0;
+  f.api.tabs.reload = async () => { attempts++; throw new Error('Reload failed'); };
+  const response = await f.controller.request({ id: 1, tool: 'refresh', args: { tabId: 1 } });
+  assert.match(response.error.message, /Reload failed/);
+  assert.equal(attempts, 1);
+});
+
+test('visual recording uses approval and exposes pause, resume and stop independently of clicks', async () => {
+  const f = fixture();
+  let frame = 0;
+  f.api.debugger.sendCommand = async () => ({ data: Buffer.from([255, 216, 255, frame++]).toString('base64') });
+  const pending = f.controller.request({ id: 1, tool: 'start', args: { tabId: 1 } });
+  await approve(f);
+  const started = (await pending).result;
+  assert.equal(started.state, 'recording');
+  assert.equal(started.frameCount, 1);
+  assert.equal(f.controller.state().videos.length, 1);
+  const args = { recordingId: started.recordingId };
+  assert.equal((await f.controller.request({ id: 2, tool: 'pause', args })).result.state, 'paused');
+  assert.equal((await f.controller.request({ id: 3, tool: 'resume', args })).result.state, 'recording');
+  await tick();
+  const click = f.controller.request({ id: 4, tool: 'click', args: { tabId: 1, selector: '#button' } });
+  await approve(f);
+  assert.ok((await click).result);
+  const stopped = (await f.controller.request({ id: 5, tool: 'stop', args })).result;
+  assert.equal(stopped.state, 'stopped');
+  assert.ok(stopped.frames.length >= 2);
+  assert.equal(f.controller.state().videos[0].state, 'stopped');
+  assert.deepEqual((await f.controller.request({ id: 6, tool: 'stop', args })).result, stopped);
+  await f.panel({ type: 'discardVideo', id: started.recordingId });
+  assert.equal(f.controller.state().videos.length, 0);
+  assert.equal(f.calls.filter(([name]) => name === 'attach').length, 1);
+  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+});
+
+test('visual recordings are discarded on revocation, cross-origin navigation and disconnect', async () => {
+  for (const action of ['revoke', 'navigate', 'disconnect']) {
+    const f = fixture({ codexOrigins: ['https://example.com'] });
+    f.api.debugger.sendCommand = async () => ({ data: '/9j/AA==' });
+    const started = (await f.controller.request({ id: 1, tool: 'start', args: { tabId: 1 } })).result;
+    if (action === 'navigate') {
+      f.tabs.get(1).url = 'https://other.example/';
+      f.api.tabs.onUpdated.emit(1, { url: 'https://other.example/' });
+    } else await f.panel({ type: action, origin: 'https://example.com' });
+    await tick();
+    assert.equal(f.controller.state().videos.length, 0);
+    assert.equal((await f.controller.request({ id: 2, tool: 'stop', args: { recordingId: started.recordingId } })).error.code, 'INVALID_ARGUMENT');
+    assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+  }
+});
+
+test('removed tool names are not aliases', async () => {
+  const f = fixture();
+  for (const tool of ['tabs_create', 'tabs_context', 'read_page', 'capture_animation']) {
+    assert.equal((await f.controller.request({ id: tool, tool, args: {} })).error.code, 'UNKNOWN_TOOL');
+  }
+});
+
+test('a stalled visual capture expires and releases its debugger lease', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const f = fixture({ codexOrigins: ['https://example.com'] });
+  f.api.debugger.sendCommand = () => new Promise(() => {});
+  const pending = f.controller.request({ id: 1, tool: 'start', args: { tabId: 1, durationMs: 1000 } });
+  await tick();
+  t.mock.timers.tick(1000);
+  const started = (await pending).result;
+  assert.equal(started.state, 'stopped');
+  const stopped = await f.controller.request({ id: 2, tool: 'stop', args: { recordingId: started.recordingId } });
+  assert.deepEqual(stopped.result.frames, []);
+  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+});
+
 test('once approves one operation; denial does not cancel queued mutations', async () => {
   const f = fixture();
-  const first = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const first = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   const second = f.controller.request({ id: 2, tool: 'click', args: { tabId: 1, ref: 'x' } });
   const third = f.controller.request({ id: 3, tool: 'fill', args: { tabId: 1, ref: 'x', value: 'x' } });
   await approve(f);
@@ -79,14 +190,14 @@ test('once approves one operation; denial does not cancel queued mutations', asy
 
 test('always persists only the exact origin and revoke cancels access', async () => {
   const f = fixture();
-  const result = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const result = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await approve(f, 'always');
   await result;
   assert.deepEqual(f.stored.codexOrigins, ['https://example.com']);
   const restored = createController(f.api);
-  assert.ok((await restored.request({ id: 2, tool: 'read_page', args: { tabId: 1 } })).result);
+  assert.ok((await restored.request({ id: 2, tool: 'read', args: { tabId: 1 } })).result);
   f.tabs.get(1).url = 'https://sub.example.com/';
-  const sub = restored.request({ id: 3, tool: 'read_page', args: { tabId: 1 } });
+  const sub = restored.request({ id: 3, tool: 'read', args: { tabId: 1 } });
   await tick();
   assert.equal(restored.state().pending.origin, 'https://sub.example.com');
   await restored.panel({ type: 'disconnect' }, { id: 'test', url: f.api.runtime.getURL('panel.html') });
@@ -99,12 +210,12 @@ test('allowUnsafeBrowsing skips prompts only for that request without persisting
   const f = fixture();
   f.api.windows.create = async () => { throw new Error('Unexpected approval popup'); };
   assert.ok((await f.controller.request({ id: 1, tool: 'navigate', args: { tabId: 1, url: 'https://other.example/' }, allowUnsafeBrowsing: true })).result);
-  assert.ok((await f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 }, allowUnsafeBrowsing: true })).result);
+  assert.ok((await f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 }, allowUnsafeBrowsing: true })).result);
   assert.equal(f.controller.state().pending, null);
   assert.deepEqual(f.controller.state().grants, []);
   assert.equal(f.stored.codexOrigins, undefined);
   for (const allowUnsafeBrowsing of [undefined, false]) {
-    const request = f.controller.request({ id: 3, tool: 'read_page', args: { tabId: 1 }, allowUnsafeBrowsing });
+    const request = f.controller.request({ id: 3, tool: 'read', args: { tabId: 1 }, allowUnsafeBrowsing });
     await approve(f, 'deny');
     assert.match((await request).error.message, /denied/);
   }
@@ -113,32 +224,32 @@ test('allowUnsafeBrowsing skips prompts only for that request without persisting
 test('allowUnsafeBrowsing preserves tab isolation, URL validation, deadlines and page checks', async () => {
   const f = fixture();
   const request = (tool, args, extra = {}) => f.controller.request({ id: 1, tool, args, allowUnsafeBrowsing: true, ...extra });
-  assert.match((await request('read_page', { tabId: 2 })).error.message, /outside/);
+  assert.match((await request('read', { tabId: 2 })).error.message, /outside/);
   for (const url of ['file:///secret', 'chrome://settings', 'https://user:pass@example.com/']) {
     assert.match((await request('navigate', { tabId: 1, url })).error.message, /HTTP/);
   }
-  assert.match((await request('read_page', { tabId: 1 }, { expiresAt: 1 })).error.message, /expired/);
+  assert.match((await request('read', { tabId: 1 }, { expiresAt: 1 })).error.message, /expired/);
   for (const allowUnsafeBrowsing of ['true', 1, null]) {
-    assert.match((await request('read_page', { tabId: 1 }, { allowUnsafeBrowsing })).error.message, /Invalid/);
+    assert.match((await request('read', { tabId: 1 }, { allowUnsafeBrowsing })).error.message, /Invalid/);
   }
   f.api.scripting.executeScript = async () => { f.tabs.get(1).url = 'https://changed.example/'; return [{ result: { text: 'discard me' } }]; };
-  assert.match((await request('read_page', { tabId: 1 })).error.message, /navigated/);
+  assert.match((await request('read', { tabId: 1 })).error.message, /navigated/);
   f.api.scripting.executeScript = async () => { await f.panel({ type: 'disconnect' }); return [{ result: { prepared: true } }]; };
   assert.match((await request('click', { tabId: 1, ref: 'x' })).error.message, /canceled/);
 });
 
 test('unmanaged tabs and renamed groups are never adopted', async () => {
   const f = fixture({ codexOrigins: ['https://example.com'] });
-  assert.match((await f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 2 } })).error.message, /outside/);
+  assert.match((await f.controller.request({ id: 1, tool: 'read', args: { tabId: 2 } })).error.message, /outside/);
   f.rename('Personal');
-  assert.match((await f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 } })).error.message, /outside/);
-  assert.deepEqual((await f.controller.request({ id: 3, tool: 'tabs_context' })).result.tabs, []);
+  assert.match((await f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 } })).error.message, /outside/);
+  assert.deepEqual((await f.controller.request({ id: 3, tool: 'list_tabs' })).result.tabs, []);
   assert.equal(f.calls.length, 0);
 });
 
 test('navigation during approval or a read discards observations', async () => {
   const f = fixture();
-  const result = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const result = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   f.tabs.get(1).url = 'https://private.example/';
   await approve(f);
@@ -146,7 +257,7 @@ test('navigation during approval or a read discards observations', async () => {
   assert.equal(f.calls.length, 0);
   f.tabs.get(1).url = 'https://example.com/';
   f.api.scripting.executeScript = async () => { f.tabs.get(1).url = 'https://private.example/'; return [{ result: { text: 'private secret' } }]; };
-  const read = f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 } });
+  const read = f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 } });
   await approve(f);
   assert.ok((await read).error);
 });
@@ -162,8 +273,8 @@ test('screenshot rejects redirected origin and always detaches', async () => {
 test('only own panel accepts approval and queue is bounded', async () => {
   const f = fixture();
   await assert.rejects(f.controller.panel({ type: 'connect' }, { id: 'test', url: 'https://example.com', tab: { id: 1 } }), /Only/);
-  const pending = Array.from({ length: 20 }, (_, id) => f.controller.request({ id, tool: 'read_page', args: { tabId: 1 } }));
-  assert.match((await f.controller.request({ id: 21, tool: 'read_page', args: { tabId: 1 } })).error.message, /full/);
+  const pending = Array.from({ length: 20 }, (_, id) => f.controller.request({ id, tool: 'read', args: { tabId: 1 } }));
+  assert.match((await f.controller.request({ id: 21, tool: 'read', args: { tabId: 1 } })).error.message, /full/);
   await tick();
   await f.panel({ type: 'disconnect' });
   assert.ok((await Promise.all(pending)).every(response => response.error));
@@ -172,10 +283,10 @@ test('only own panel accepts approval and queue is bounded', async () => {
 test('native port connection responds and disconnect aborts pending operations', async () => {
   const f = fixture();
   assert.equal((await f.panel({ type: 'connect' })).connected, true);
-  f.native.onMessage.emit({ id: 'request', tool: 'tabs_context', expiresAt: Date.now() + 180000 });
+  f.native.onMessage.emit({ id: 'request', tool: 'list_tabs', expiresAt: Date.now() + 180000 });
   await tick();
   assert.equal(f.calls[0][1].id, 'request');
-  const read = f.controller.request({ id: 'pending', tool: 'read_page', args: { tabId: 1 } });
+  const read = f.controller.request({ id: 'pending', tool: 'read', args: { tabId: 1 } });
   await tick();
   f.native.onDisconnect.emit();
   assert.match((await read).error.message, /disconnected/);
@@ -185,7 +296,7 @@ test('native port connection responds and disconnect aborts pending operations',
 test('stored grant is rolled back if native disconnects during approval persistence', async () => {
   const f = fixture();
   await f.panel({ type: 'connect' });
-  const request = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const request = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   const originalSet = f.api.storage.local.set;
   let finish;
@@ -266,7 +377,7 @@ test('queued mutation expires while an earlier request holds approval', async ()
   Date.now = () => now;
   try {
     const f = fixture();
-    const first = f.controller.request({ id: 1, tool: 'read_page', expiresAt: now + 100000, args: { tabId: 1 } });
+    const first = f.controller.request({ id: 1, tool: 'read', expiresAt: now + 100000, args: { tabId: 1 } });
     const second = f.controller.request({ id: 2, tool: 'click', expiresAt: now + 1000, args: { tabId: 1, ref: 'x' } });
     await tick();
     now += 1001;
@@ -274,7 +385,7 @@ test('queued mutation expires while an earlier request holds approval', async ()
     assert.ok((await first).result);
     assert.match((await second).error.message, /deadline expired/);
     assert.equal(f.controller.state().pending, null);
-    assert.deepEqual(f.calls.filter(([call]) => call === 'script').map(([, options]) => options.args[0]), ['read_page']);
+    assert.deepEqual(f.calls.filter(([call]) => call === 'script').map(([, options]) => options.args[0]), ['read']);
   } finally { Date.now = originalNow; }
 });
 
@@ -297,7 +408,7 @@ test('native protocol requires a finite request deadline', async () => {
   const f = fixture();
   const raw = createRawController(f.api);
   for (const expiresAt of [undefined, null, '123', Infinity, NaN]) {
-    const result = await raw.request({ id: 1, tool: 'tabs_create', expiresAt });
+    const result = await raw.request({ id: 1, tool: 'create_tab', expiresAt });
     assert.match(result.error.message, /Invalid/);
   }
   assert.equal(f.tabs.size, 2);
@@ -305,11 +416,11 @@ test('native protocol requires a finite request deadline', async () => {
 
  test('upgrade retains the saved group and new tabs use yellow Billy branding', async () => {
   const f = fixture();
-  const existing = await f.controller.request({ id: 1, tool: 'tabs_context' });
+  const existing = await f.controller.request({ id: 1, tool: 'list_tabs' });
   assert.equal(existing.result.tabs[0].tabId, 1);
   assert.equal((await f.api.tabGroups.get(7)).title, 'Billy');
   assert.equal((await f.api.tabGroups.get(7)).color, 'yellow');
-  const created = await f.controller.request({ id: 2, tool: 'tabs_create' });
+  const created = await f.controller.request({ id: 2, tool: 'create_tab' });
   assert.equal(created.result.url, 'about:blank');
   assert.equal(f.tabs.get(created.result.tabId).active, true);
   assert.equal(f.tabs.get(created.result.tabId).groupId, 7);
@@ -408,7 +519,7 @@ test('activity records safe metadata, persists, and is bounded across reloads', 
   const restored = createController(f.api);
   await restored.ready;
   assert.equal(restored.state().activity.length, 2);
-  for (let id = 3; id < 110; id++) await f.controller.request({ id, tool: 'tabs_context' });
+  for (let id = 3; id < 110; id++) await f.controller.request({ id, tool: 'list_tabs' });
   await tick();
   assert.equal(f.stored.billyActivity.length, 100);
   assert.equal(f.controller.state().activity.length, 100);
@@ -416,14 +527,14 @@ test('activity records safe metadata, persists, and is bounded across reloads', 
 
 test('activity reports approval and failures, and clear does not resurrect pending actions', async () => {
   const f = fixture();
-  let action = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  let action = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   assert.equal(f.controller.state().activity[0].status, 'awaiting approval');
   await approve(f, 'deny');
   await action;
   await tick();
   assert.equal(f.stored.billyActivity[0].status, 'failed');
-  action = f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 } });
+  action = f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 } });
   await tick();
   await f.panel({ type: 'clearHistory' });
   await approve(f);
@@ -441,7 +552,7 @@ test('history storage failures do not change action outcomes and interrupted ent
   assert.equal(f.controller.state().activity[0].origin, 'https://example.com');
   assert.equal('value' in f.controller.state().activity[0], false);
   f.api.storage.local.set = async () => { throw Error('Storage full'); };
-  const result = await f.controller.request({ id: 1, tool: 'tabs_context' });
+  const result = await f.controller.request({ id: 1, tool: 'list_tabs' });
   assert.ok(result.result);
   await tick();
   assert.match(f.controller.state().historyError, /Could not save/);
@@ -452,14 +563,14 @@ test('history storage failures do not change action outcomes and interrupted ent
   const opened = [], closed = [];
   f.api.windows.create = async options => { opened.push(options); return { id: 10 }; };
   f.api.windows.remove = async id => { closed.push(id); };
-  const action = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const action = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   assert.equal(opened[0].url, 'chrome-extension://test/panel.html?view=approval');
   const sender = { id: 'test', url: opened[0].url, tab: { id: 9 } };
   await f.controller.panel({ type: 'decision', id: f.controller.state().pending.id, decision: 'always' }, sender);
   assert.ok((await action).result);
   assert.deepEqual(closed, [10]);
-  await f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 } });
+  await f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 } });
   assert.equal(opened.length, 1);
   await f.controller.panel({ type: 'revoke', origin: 'https://example.com' }, sender);
   assert.deepEqual(f.stored.codexOrigins, []);
@@ -467,7 +578,7 @@ test('history storage failures do not change action outcomes and interrupted ent
 
  test('closing popup cancels pending action and late windows are removed', async () => {
   const f = fixture();
-  let action = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  let action = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   f.controller.windowClosed(10);
   assert.match((await action).error.message, /window closed/);
@@ -475,7 +586,7 @@ test('history storage failures do not change action outcomes and interrupted ent
   const closed = [];
   f.api.windows.create = () => new Promise(resolve => { finish = resolve; });
   f.api.windows.remove = async id => { closed.push(id); };
-  action = f.controller.request({ id: 2, tool: 'read_page', args: { tabId: 1 } });
+  action = f.controller.request({ id: 2, tool: 'read', args: { tabId: 1 } });
   await tick();
   await approve(f, 'deny');
   assert.ok((await action).error);
@@ -487,7 +598,7 @@ test('history storage failures do not change action outcomes and interrupted ent
  test('popup creation failure preserves sidebar approval', async () => {
   const f = fixture();
   f.api.windows.create = async () => { throw Error('Window unavailable'); };
-  const action = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const action = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   await tick();
   assert.match(f.controller.state().error, /side panel/);
   await approve(f);
@@ -534,7 +645,7 @@ test('debug capture bounds output and excludes network credentials and bodies', 
       });
     }
   };
-  const response = await f.controller.request({ id: 1, tool: 'debug_capture', args: { tabId: 1, durationMs: 100 } });
+  const response = await f.controller.request({ id: 1, tool: 'debug', args: { tabId: 1, durationMs: 100 } });
   assert.equal(response.result.events.length, 100);
   assert.equal(response.result.truncated, true);
   assert.equal(response.result.events[0].text, 'hello');
@@ -548,10 +659,10 @@ test('debug capture discards navigation and detaches on failure', async () => {
   f.api.debugger.sendCommand = async () => f.api.debugger.onEvent.emit({ tabId: 1 }, 'Network.requestWillBeSent', {
     type: 'Document', requestId: '1', request: { method: 'GET', url: 'https://private.example/' },
   });
-  let response = await f.controller.request({ id: 1, tool: 'debug_capture', args: { tabId: 1, durationMs: 100 } });
+  let response = await f.controller.request({ id: 1, tool: 'debug', args: { tabId: 1, durationMs: 100 } });
   assert.match(response.error.message, /navigated/);
   f.api.debugger.sendCommand = async () => { throw Error('Debugger error'); };
-  response = await f.controller.request({ id: 2, tool: 'debug_capture', args: { tabId: 1, durationMs: 100 } });
+  response = await f.controller.request({ id: 2, tool: 'debug', args: { tabId: 1, durationMs: 100 } });
   assert.match(response.error.message, /Debugger error/);
   assert.equal(f.calls.filter(([name]) => name === 'detach').length, 2);
 });
@@ -562,12 +673,12 @@ test('independent tabs run concurrently while writes wait for reads on the same 
   let release;
   f.api.scripting.executeScript = async options => {
     f.calls.push(['script', options]);
-    if (options.target.tabId === 1 && options.args[0] === 'read_page') await new Promise(resolve => { release = resolve; });
+    if (options.target.tabId === 1 && options.args[0] === 'read') await new Promise(resolve => { release = resolve; });
     return [{ result: { done: true } }];
   };
-  const first = f.controller.request({ id: 'a', tool: 'read_page', args: { tabId: 1 } });
+  const first = f.controller.request({ id: 'a', tool: 'read', args: { tabId: 1 } });
   const write = f.controller.request({ id: 'b', tool: 'click', args: { tabId: 1, ref: 'x' } });
-  const second = f.controller.request({ id: 'c', tool: 'read_page', args: { tabId: 2 } });
+  const second = f.controller.request({ id: 'c', tool: 'read', args: { tabId: 2 } });
   assert.ok((await second).result);
   assert.equal(f.calls.filter(([name, options]) => name === 'script' && options.args[0] === 'click').length, 0);
   release();
@@ -578,8 +689,8 @@ test('independent tabs run concurrently while writes wait for reads on the same 
 test('simultaneous same-origin reads coalesce approval and cancellation is isolated', async () => {
   const f = fixture();
   f.tabs.get(2).groupId = 7;
-  const first = f.controller.request({ id: 'a', tool: 'read_page', args: { tabId: 1 } });
-  const second = f.controller.request({ id: 'b', tool: 'inspect_dom', args: { tabId: 2, selector: 'main' } });
+  const first = f.controller.request({ id: 'a', tool: 'read', args: { tabId: 1 } });
+  const second = f.controller.request({ id: 'b', tool: 'inspect', args: { tabId: 2, selector: 'main' } });
   await tick();
   assert.ok((await f.controller.request({ type: 'cancel', id: 'a' })).result.cancelled);
   await approve(f);
@@ -591,8 +702,8 @@ test('protocol capabilities and disabled tools are enforced before browser acces
   const f = fixture();
   const hello = await f.controller.request({ id: 'h', type: 'hello' });
   assert.equal(hello.result.protocolVersion, 1);
-  assert.ok(hello.result.capabilities.includes('read_page'));
-  const response = await f.controller.request({ id: 'd', tool: 'read_page', args: { tabId: 1 }, config: { tools: { disabled: ['read_page'] } } });
+  assert.ok(hello.result.capabilities.includes('read'));
+  const response = await f.controller.request({ id: 'd', tool: 'read', args: { tabId: 1 }, config: { tools: { disabled: ['read'] } } });
   assert.equal(response.error.code, 'UNKNOWN_TOOL');
   assert.equal(f.calls.length, 0);
 });
@@ -629,7 +740,7 @@ test('configured history starts only after approval and cleans up on disconnect'
     f.calls.push(['script', options]);
     return [{ result: options.args[0] === 'start_observation' ? { observationId: 'history' } : { text: 'safe' } }];
   };
-  const request = f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 }, config: { history: { enabled: true, retention_seconds: 30 } } });
+  const request = f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 }, config: { history: { enabled: true, retention_seconds: 30 } } });
   await tick();
   assert.equal(f.calls.filter(([name]) => name === 'attach').length, 0);
   await approve(f);
@@ -649,7 +760,7 @@ test('article alternative requires normal origin approval and rejects mismatched
     if (options.files) return [];
     return [{ result: options.args[2].startsWith('https://example.com/') ? { title: 'Requested article', status: 'paywalled', originalUrl: 'https://example.com/', warnings: [], alternativeUrls: ['https://author.example/article'] } : { title: 'Different article', status: 'complete', warnings: [], content: 'Other content' } }];
   };
-  const request = f.controller.request({ id: 1, tool: 'read_article', args: { tabId: 1, fallback: true } });
+  const request = f.controller.request({ id: 1, tool: 'article', args: { tabId: 1, fallback: true } });
   await tick();
   assert.equal(f.controller.state().pending.origin, 'https://author.example');
   assert.equal(f.calls.filter(([name]) => name === 'navigate').length, 0);
@@ -663,7 +774,7 @@ test('article alternative requires normal origin approval and rejects mismatched
 test('configuration changes managed group presentation and rejects capture above configured limits', async () => {
   const f = fixture({ codexOrigins: ['https://example.com'] });
   const config = { browser: { group_name: 'Research', group_color: 'blue' }, capture: { max_duration_ms: 200, max_events: 10 } };
-  const tabs = await f.controller.request({ id: 1, tool: 'tabs_context', config });
+  const tabs = await f.controller.request({ id: 1, tool: 'list_tabs', config });
   assert.equal(tabs.result.tabs[0].tabId, 1);
   assert.equal((await f.api.tabGroups.get(7)).title, 'Research');
   assert.equal((await f.api.tabGroups.get(7)).color, 'blue');
@@ -681,17 +792,17 @@ test('handshake validates version and applies disabled tools before advertising 
   const f = fixture();
   const invalid = await f.controller.request({ id: 'hello', type: 'hello', protocolVersion: 99 });
   assert.equal(invalid.error.code, 'PROTOCOL_MISMATCH');
-  const hello = await f.controller.request({ id: 'hello', type: 'hello', protocolVersion: 1, config: { tools: { disabled: ['read_page'] } } });
-  assert.equal(hello.result.capabilities.includes('read_page'), false);
-  const blocked = await f.controller.request({ id: 1, tool: 'read_page', args: { tabId: 1 } });
+  const hello = await f.controller.request({ id: 'hello', type: 'hello', protocolVersion: 1, config: { tools: { disabled: ['read'] } } });
+  assert.equal(hello.result.capabilities.includes('read'), false);
+  const blocked = await f.controller.request({ id: 1, tool: 'read', args: { tabId: 1 } });
   assert.equal(blocked.error.code, 'UNKNOWN_TOOL');
 });
 
 test('duplicate active request ID cannot replace the original cancellation handle', async () => {
   const f = fixture();
-  const first = f.controller.request({ id: 'same', tool: 'read_page', args: { tabId: 1 } });
+  const first = f.controller.request({ id: 'same', tool: 'read', args: { tabId: 1 } });
   await tick();
-  const duplicate = await f.controller.request({ id: 'same', tool: 'read_page', args: { tabId: 1 } });
+  const duplicate = await f.controller.request({ id: 'same', tool: 'read', args: { tabId: 1 } });
   assert.equal(duplicate.error.code, 'INVALID_ARGUMENT');
   assert.equal((await f.controller.request({ id: 'same', type: 'cancel' })).result.cancelled, true);
   assert.equal((await first).error.code, 'REQUEST_CANCELLED');
@@ -708,7 +819,7 @@ test('workflow origin expectation is enforced before execution and after approva
   await approve(f);
   assert.equal((await pending).error.code, 'PAGE_CHANGED');
   assert.equal(f.calls.some(([name]) => name === 'navigate'), false);
-  const invalid = await f.controller.request({ id: 3, tool: 'read_page', args: { tabId: 1 }, expectedOrigin: 'https://example.com/path' });
+  const invalid = await f.controller.request({ id: 3, tool: 'read', args: { tabId: 1 }, expectedOrigin: 'https://example.com/path' });
   assert.equal(invalid.error.code, 'INVALID_ARGUMENT');
 });
 
@@ -723,7 +834,7 @@ test('cancelled automatic history creation cleans the page observer as well as d
     }
     return [{ result: { stopped: true } }];
   };
-  const result = await f.controller.request({ id: 'read', tool: 'read_page', args: { tabId: 1 }, config: { history: { enabled: true } } });
+  const result = await f.controller.request({ id: 'read', tool: 'read', args: { tabId: 1 }, config: { history: { enabled: true } } });
   assert.equal(result.error.code, 'REQUEST_CANCELLED');
   assert.deepEqual(phases, ['start_observation', 'stop_observation']);
   assert.equal(f.controller.state().observations, 0);
@@ -751,7 +862,7 @@ test('animation captures bounded intermediate visual frames without retriggering
     await new Promise(resolve => setTimeout(resolve, options.args[1].durationMs));
     return [{ result: { durationMs: 500 } }];
   };
-  const response = await f.controller.request({ id: 1, tool: 'capture_animation', args: { tabId: 1, selector: '#palette', durationMs: 500, capture: ['frames'], trigger: { type: 'click', selector: '#open' } } });
+  const response = await f.controller.request({ id: 1, tool: 'animation', args: { tabId: 1, selector: '#palette', durationMs: 500, capture: ['frames'], trigger: { type: 'click', selector: '#open' } } });
   assert.ok(response.result, JSON.stringify(response));
   assert.equal(triggered, 1);
   assert.ok(response.result.frames.length > 2);
@@ -767,12 +878,12 @@ test('animation sampling respects aggregate transport budget and cleans up on fa
   let screenshots = 0;
   f.api.debugger.sendCommand = async () => { screenshots++; return { data: 'x'.repeat(250000) }; };
   f.api.scripting.executeScript = async () => { await new Promise(resolve => setTimeout(resolve, 300)); return [{ result: {} }]; };
-  const response = await f.controller.request({ id: 1, tool: 'capture_animation', args: { tabId: 1, selector: '#palette', durationMs: 300, capture: ['frames'] } });
+  const response = await f.controller.request({ id: 1, tool: 'animation', args: { tabId: 1, selector: '#palette', durationMs: 300, capture: ['frames'] } });
   assert.equal(response.result.framesTruncated, true);
   assert.ok(response.result.frames.reduce((bytes, frame) => bytes + frame.data.length, 0) <= 1000000);
   f.api.scripting.executeScript = async () => { throw new Error('Instrumentation failed before trigger'); };
   screenshots = 0;
-  const failed = await f.controller.request({ id: 2, tool: 'capture_animation', args: { tabId: 1, selector: '#palette', durationMs: 500, capture: ['frames'] } });
+  const failed = await f.controller.request({ id: 2, tool: 'animation', args: { tabId: 1, selector: '#palette', durationMs: 500, capture: ['frames'] } });
   assert.ok(failed.error);
   assert.equal(screenshots, 1);
   assert.equal(f.calls.filter(([name]) => name === 'attach').length, f.calls.filter(([name]) => name === 'detach').length);
@@ -785,7 +896,7 @@ test('article URL reuses a managed tab and approves redirected origin before ext
     f.calls.push(['article-script', options]);
     return options.files ? [] : [{ result: { status: 'complete', content: 'Article', title: 'Example' } }];
   };
-  const request = f.controller.request({ id: 1, tool: 'read_article', args: { tabId: 1, url: 'https://example.com/article' } });
+  const request = f.controller.request({ id: 1, tool: 'article', args: { tabId: 1, url: 'https://example.com/article' } });
   await tick();
   assert.equal(f.controller.state().pending.origin, 'https://redirect.example');
   assert.equal(f.calls.some(([name]) => name === 'article-script'), false);
@@ -802,20 +913,20 @@ test('article URL creates a managed tab only for valid allowed navigation', asyn
   const update = f.api.tabs.update;
   f.api.tabs.update = async (id, options) => { await update(id, options); f.tabs.get(id).status = 'complete'; };
   f.api.scripting.executeScript = async options => options.files ? [] : [{ result: { status: 'complete', content: 'New article' } }];
-  const invalid = await f.controller.request({ id: 1, tool: 'read_article', args: { url: 'file:///private' } });
+  const invalid = await f.controller.request({ id: 1, tool: 'article', args: { url: 'file:///private' } });
   assert.ok(invalid.error);
   assert.equal(f.tabs.size, 2);
-  const response = await f.controller.request({ id: 2, tool: 'read_article', args: { url: 'https://example.com/article' } });
+  const response = await f.controller.request({ id: 2, tool: 'article', args: { url: 'https://example.com/article' } });
   assert.equal(response.result.tabId, 3);
   assert.equal(f.tabs.get(3).groupId, 7);
-  const blocked = await f.controller.request({ id: 3, tool: 'read_article', args: { url: 'https://example.com/article' }, config: { tools: { disabled: ['tabs_create'] } } });
+  const blocked = await f.controller.request({ id: 3, tool: 'article', args: { url: 'https://example.com/article' }, config: { tools: { disabled: ['create_tab'] } } });
   assert.equal(blocked.error.code, 'PERMISSION_DENIED');
 });
 
 test('article URL loading cannot extend the original request deadline', async () => {
   const f = fixture({ codexOrigins: ['https://example.com'] });
   f.api.tabs.update = async (_id, options) => { f.calls.push(['navigate', options]); Object.assign(f.tabs.get(1), { url: options.url, status: 'loading' }); };
-  const response = await f.controller.request({ id: 1, tool: 'read_article', args: { tabId: 1, url: 'https://example.com/article' }, expiresAt: Date.now() + 30 });
+  const response = await f.controller.request({ id: 1, tool: 'article', args: { tabId: 1, url: 'https://example.com/article' }, expiresAt: Date.now() + 30 });
   assert.equal(response.error.code, 'REQUEST_TIMEOUT');
   assert.equal(f.calls.some(([name]) => name === 'script'), false);
   assert.equal(f.calls.filter(([name]) => name === 'navigate').length, 1);

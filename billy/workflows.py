@@ -56,8 +56,12 @@ def validate(value):
     Draft202012Validator.check_schema(workflow.parameters)
     builtins = tools()
     forbidden = {
-        "replay_workflow",
-        "generate_tool_from_workflow",
+        "start",
+        "pause",
+        "resume",
+        "stop",
+        "replay",
+        "generate_tool",
         "record_workflow",
         "stop_workflow",
     }
@@ -67,7 +71,7 @@ def validate(value):
         if step.expectedOrigin:
             if origin(step.expectedOrigin) != step.expectedOrigin:
                 raise ValueError("expectedOrigin must be an exact origin without path or query")
-        elif step.tool not in ("tabs_context", "tabs_create", "navigate"):
+        elif step.tool not in ("list_tabs", "create_tab", "navigate"):
             raise ValueError("Workflow page operations require expectedOrigin")
         # Resolve placeholders before full argument validation at replay time.
         if not placeholders(step.args):
@@ -202,7 +206,7 @@ def replay(workflow, parameters, config, socket_path=None, timeout=None, dry_run
             }
         if step.expectedOrigin:
             response = request(
-                {"tool": "tabs_context", "args": {}},
+                {"tool": "list_tabs", "args": {}},
                 config,
                 socket_path,
                 deadline - time.monotonic(),
@@ -222,7 +226,7 @@ def replay(workflow, parameters, config, socket_path=None, timeout=None, dry_run
             while True:
                 response = request(
                     {
-                        "tool": "inspect_dom",
+                        "tool": "inspect",
                         "args": {"tabId": args["tabId"], "selector": step.expectedSelector},
                         "expectedOrigin": step.expectedOrigin,
                     },

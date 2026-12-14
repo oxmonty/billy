@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'">
+<title>Billy recording</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+  body { max-width: 1000px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 24px; }
+  canvas { display: block; width: 100%; height: auto; background: #111; border-radius: 8px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 16px; }
+  button { padding: 8px 14px; font: inherit; cursor: pointer; }
+  input { flex: 1; min-width: 120px; }
+  #message { min-height: 1.5em; }
+  .note { font-size: 14px; opacity: .8; }
+</style>
+<h1>Billy recording</h1>
+<canvas id="screen" width="640" height="360" aria-label="Recorded browser tab"></canvas>
+<div class="controls">
+  <button id="play" disabled>Play</button>
+  <input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="Playback position" disabled>
+  <output id="time">0.0 / 0.0 s</output>
+  <button id="export" disabled>Export MP4</button>
+</div>
+<p id="message" role="status">Loading recording…</p>
+<p class="note">Silent, sampled tab recording. Export runs at playback speed; keep this page visible until it finishes. MP4 export requires a browser with a supported encoder.</p>
+<script id="recording" type="application/json">__BILLY_RECORDING__</script>
+<script>
+(() => {
+  'use strict';
+  const recording = JSON.parse(document.querySelector('#recording').textContent);
+  const canvas = document.querySelector('#screen'), context = canvas.getContext('2d');
+  const play = document.querySelector('#play'), seek = document.querySelector('#seek');
+  const time = document.querySelector('#time'), message = document.querySelector('#message');
+  const exportButton = document.querySelector('#export');
+  const frames = recording.frames, duration = recording.durationMs;
+  let position = 0, playing = false, exporting = false, run = 0, paint = 0, currentIndex = -1, currentImage;
+  const codec = typeof MediaRecorder !== 'undefined' && ['video/mp4;codecs=avc1.42E01E', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+  seek.max = String(duration);
+  function displayTime() {
+    seek.value = String(position);
+    time.textContent = `${(position / 1000).toFixed(1)} / ${(duration / 1000).toFixed(1)} s`;
+  }
+  function pause() { playing = false; run++; play.textContent = 'Play'; }
+  async function drawAt(value) {
+    const ticket = ++paint;
+    let index = 0;
+    while (index + 1 < frames.length && frames[index + 1].timestamp <= value) index++;
+    if (index !== currentIndex) {
+      const image = new Image();
+      image.src = 'data:image/jpeg;base64,' + frames[index].data;
+      await image.decode();
+      if (ticket !== paint) return;
+      if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 33554432) throw new Error('Frame dimensions are unsupported.');
+      if (!currentImage) {
+        const scale = Math.min(1, 1920 / image.naturalWidth, 1080 / image.naturalHeight);
+        canvas.width = Math.max(2, Math.floor(image.naturalWidth * scale / 2) * 2);
+        canvas.height = Math.max(2, Math.floor(image.naturalHeight * scale / 2) * 2);
+      }
+      currentImage = image; currentIndex = index;
+    }
+    context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(canvas.width / currentImage.naturalWidth, canvas.height / currentImage.naturalHeight);
+    const width = currentImage.naturalWidth * scale, height = currentImage.naturalHeight * scale;
+    context.drawImage(currentImage, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+  }
+  async function animate(token, exportingVideo = false) {
+    const began = performance.now() - position;
+    while (token === run) {
+      if (exportingVideo && document.hidden) throw new Error('Export cancelled because the page became hidden. Keep it visible and try again.');
+      position = Math.min(duration, performance.now() - began);
+      await drawAt(position); displayTime();
+      if (position >= duration) break;
+      await new Promise(resolve => setTimeout(resolve, 1000 / 30));
+    }
+  }
+  play.addEventListener('click', async () => {
+    if (playing) { pause(); return; }
+    if (position >= duration) position = 0;
+    playing = true; play.textContent = 'Pause'; const token = ++run;
+    try { await animate(token); }
+    catch (error) { message.textContent = error.message; }
+    finally { if (token === run) pause(); }
+  });
+  seek.addEventListener('input', async () => {
+    pause(); position = Number(seek.value); displayTime();
+    try { await drawAt(position); } catch (error) { message.textContent = error.message; }
+  });
+  exportButton.addEventListener('click', async () => {
+    if (exporting || !codec) return;
+    pause(); exporting = true; play.disabled = seek.disabled = exportButton.disabled = true;
+    const previousPosition = position;
+    let stream, recorder;
+    try {
+      if (document.hidden) throw new Error('Keep this page visible during export.');
+      position = 0; await drawAt(0); displayTime();
+      stream = canvas.captureStream(30);
+      recorder = new MediaRecorder(stream, { mimeType: codec, videoBitsPerSecond: 2500000 });
+      const chunks = [];
+      let failure;
+      recorder.addEventListener('dataavailable', event => { if (event.data.size) chunks.push(event.data); });
+      recorder.addEventListener('error', event => { failure = event.error || new Error('MP4 encoding failed.'); });
+      const stopped = new Promise(resolve => recorder.addEventListener('stop', resolve, { once: true }));
+      recorder.start();
+      message.textContent = 'Exporting MP4… Keep this page visible.';
+      await animate(++run, true);
+      if (recorder.state !== 'inactive') recorder.stop();
+      await stopped;
+      if (failure) throw failure;
+      const blob = new Blob(chunks, { type: recorder.mimeType });
+      if (!blob.size || !recorder.mimeType.startsWith('video/mp4')) throw new Error('The browser did not produce an MP4 recording.');
+      const url = URL.createObjectURL(blob), link = document.createElement('a');
+      link.href = url; link.download = 'billy-recording.mp4'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      message.textContent = 'MP4 exported.';
+    } catch (error) { message.textContent = error.message || 'MP4 export failed.'; }
+    finally {
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+      stream?.getTracks().forEach(track => track.stop());
+      exporting = false; position = previousPosition; displayTime();
+      try { await drawAt(position); } catch { /* The original decoding failure is already visible. */ }
+      play.disabled = seek.disabled = false; exportButton.disabled = !codec;
+    }
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !exporting) pause(); });
+  displayTime();
+  if (!frames.length || duration === 0) { message.textContent = 'No playable frames were captured.'; return; }
+  drawAt(0).then(() => {
+    play.disabled = seek.disabled = false; exportButton.disabled = !codec;
+    message.textContent = codec ? 'Ready.' : 'Playback is available. This browser cannot export MP4; open this file in a browser with an MP4 encoder.';
+  }).catch(error => { message.textContent = 'Cannot load recording: ' + error.message; });
+})();
+</script>
+</html>
