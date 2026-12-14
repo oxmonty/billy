@@ -2,109 +2,6 @@
 
 Generated from `tools.json`. Run `billy tools describe NAME` for a schema.
 
-## `start`
-
-Start a bounded silent visual recording of a Billy-managed tab.
-
-Mode: observe. Automatic retry eligible: false.
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "tabId": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "durationMs": {
-      "type": "integer",
-      "minimum": 1000,
-      "maximum": 60000,
-      "default": 30000
-    },
-    "fps": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 10,
-      "default": 5
-    }
-  },
-  "required": [
-    "tabId"
-  ],
-  "additionalProperties": false
-}
-```
-
-## `pause`
-
-Pause a visual recording without extending its wall-clock deadline.
-
-Mode: write. Automatic retry eligible: false.
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "recordingId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 100
-    }
-  },
-  "required": [
-    "recordingId"
-  ],
-  "additionalProperties": false
-}
-```
-
-## `resume`
-
-Resume a paused visual recording.
-
-Mode: write. Automatic retry eligible: false.
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "recordingId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 100
-    }
-  },
-  "required": [
-    "recordingId"
-  ],
-  "additionalProperties": false
-}
-```
-
-## `stop`
-
-Stop a visual recording and save a local player with MP4 export.
-
-Mode: write. Automatic retry eligible: false.
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "recordingId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 100
-    }
-  },
-  "required": [
-    "recordingId"
-  ],
-  "additionalProperties": false
-}
-```
-
 ## `list_tabs`
 
 List Billy-managed tabs; optionally create a blank tab.
@@ -126,14 +23,20 @@ Mode: write. Automatic retry eligible: false.
 
 ## `create_tab`
 
-Create a blank Billy-managed tab.
+Create a blank Billy-managed tab in the background; set active true to select it.
 
 Mode: write. Automatic retry eligible: false.
 
 ```json
 {
   "type": "object",
-  "properties": {},
+  "properties": {
+    "active": {
+      "type": "boolean",
+      "default": false,
+      "description": "Select the new tab instead of opening it in the background."
+    }
+  },
   "required": [],
   "additionalProperties": false
 }
@@ -281,7 +184,7 @@ Mode: read. Automatic retry eligible: true.
 
 ## `screenshot`
 
-Capture the viewport to a private local image.
+Capture the visible viewport, or the full page with fullViewport true, to a private local image.
 
 Mode: read. Automatic retry eligible: true.
 
@@ -292,6 +195,11 @@ Mode: read. Automatic retry eligible: true.
     "tabId": {
       "type": "integer",
       "minimum": 0
+    },
+    "fullViewport": {
+      "type": "boolean",
+      "default": false,
+      "description": "Capture the entire page, including content outside the visible viewport."
     }
   },
   "required": [
@@ -903,6 +811,48 @@ Mode: write. Automatic retry eligible: false.
         "path"
       ]
     }
+  ],
+  "additionalProperties": false
+}
+```
+
+## `scroll`
+
+Scroll the visible page smoothly without selecting or focusing the tab.
+
+Mode: write. Automatic retry eligible: false.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "tabId": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "deltaY": {
+      "type": "number",
+      "minimum": -10000,
+      "maximum": 10000,
+      "default": 600
+    },
+    "deltaX": {
+      "type": "number",
+      "minimum": -10000,
+      "maximum": 10000,
+      "default": 0
+    },
+    "behavior": {
+      "type": "string",
+      "enum": [
+        "smooth",
+        "instant"
+      ],
+      "default": "smooth"
+    }
+  },
+  "required": [
+    "tabId"
   ],
   "additionalProperties": false
 }

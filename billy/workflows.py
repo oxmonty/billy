@@ -56,10 +56,6 @@ def validate(value):
     Draft202012Validator.check_schema(workflow.parameters)
     builtins = tools()
     forbidden = {
-        "start",
-        "pause",
-        "resume",
-        "stop",
         "replay",
         "generate_tool",
         "record_workflow",

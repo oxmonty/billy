@@ -91,7 +91,24 @@ class ExtensionBrowserTests(unittest.TestCase):
                     self.assertNotIn("error", result, result)
                     return result["result"]
 
+                original_active = worker.evaluate(
+                    "async () => (await chrome.tabs.query({active:true, currentWindow:true}))[0].id"
+                )
                 tab = call("create_tab", {})["tabId"]
+                self.assertEqual(
+                    worker.evaluate(
+                        "async () => (await chrome.tabs.query({active:true, currentWindow:true}))[0].id"
+                    ),
+                    original_active,
+                )
+                selected = call("create_tab", {"active": True})["tabId"]
+                self.assertEqual(
+                    worker.evaluate(
+                        "async () => (await chrome.tabs.query({active:true, currentWindow:true}))[0].id"
+                    ),
+                    selected,
+                )
+                worker.evaluate("id => chrome.tabs.remove(id)", selected)
                 call("navigate", {"tabId": tab, "url": origin + "/fixture.html"})
                 page = (
                     next(page for page in context.pages if page.url.startswith(origin))
@@ -147,43 +164,6 @@ class ExtensionBrowserTests(unittest.TestCase):
                 self.assertTrue(refreshed["hard"])
                 self.assertEqual(page.evaluate("window.assetVersion"), 2)
                 self.assertEqual(Handler.asset_requests, cached_requests + 1)
-
-                started = call("start", {"tabId": tab, "durationMs": 10000, "fps": 10})
-                self.assertEqual(started["state"], "recording")
-                self.assertEqual(started["frameCount"], 1)
-                recording = {"recordingId": started["recordingId"]}
-                self.assertEqual(call("pause", recording)["state"], "paused")
-                page.evaluate("document.body.style.backgroundColor = 'red'")
-                self.assertEqual(call("resume", recording)["state"], "recording")
-                worker.evaluate(
-                    """id => new Promise((resolve, reject) => {
-                      const poll = setInterval(() => {
-                        const video = testController.state().videos.find(v => v.recordingId === id);
-                        if (video?.frameCount > 1) { clearInterval(poll); clearTimeout(timeout); resolve(); }
-                      }, 20);
-                      const timeout = setTimeout(() => { clearInterval(poll); reject(new Error('No changed video frame')); }, 5000);
-                    })""",
-                    started["recordingId"],
-                )
-                stopped = call("stop", recording)
-                self.assertEqual(stopped["state"], "stopped")
-                self.assertGreaterEqual(len(stopped["frames"]), 2)
-                self.assertNotEqual(stopped["frames"][0]["data"], stopped["frames"][-1]["data"])
-                self.assertEqual(call("stop", recording), stopped)
-                self.assertEqual(
-                    worker.evaluate("testController.state().videos[0].state"), "stopped"
-                )
-
-                from billy.config import load_config
-                from billy.recording import save_recording
-                from unittest.mock import patch
-
-                with patch.dict(os.environ, {"HOME": profile}):
-                    artifact = save_recording(stopped, load_config())
-                player = context.new_page()
-                player.goto(Path(artifact["player"]["path"]).as_uri())
-                player.wait_for_function("document.querySelector('canvas').width > 0")
-                self.assertIn("Billy", player.title())
 
             finally:
                 context.close()

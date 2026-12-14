@@ -1,4 +1,4 @@
-# billy
+<h1><img src="docs/images/billy-icon.svg" width="36" height="36" alt="" align="absmiddle"> billy</h1>
 
 A local Chrome extension and Python bridge for AI agents, built out of frustration with browser control that doesn't work out of the box and behaves differently across agent harnesses.
 
@@ -12,19 +12,16 @@ Billy manages its own reusable yellow tab group and exposes these commands throu
 
 | Name | Description |
 | --- | --- |
-| [start](extension/recording.js) | Starts a silent visual recording of a Billy-managed tab. |
-| [pause](extension/recording.js) | Pauses visual recording without extending its deadline. |
-| [resume](extension/recording.js) | Resumes a paused visual recording. |
-| [stop](extension/recording.js) | Stops visual recording and saves a local player with MP4 export. |
 | [list_tabs](extension/worker.js) | Lists Billy-managed tabs and their IDs. |
-| [create_tab](extension/worker.js) | Creates a blank tab in Billy's tab group. |
+| [create_tab](extension/worker.js) | Opens a background tab; use `active: true` to select it. |
 | [navigate](extension/worker.js) | Navigates a managed tab to an approved HTTP(S) URL. |
 | [refresh](extension/worker.js) | Reloads a tab, bypassing the local cache when `hard` is `true`. |
 | [read](extension/page.js) | Reads visible page text and returns fresh references to interactive elements. |
 | [inspect](extension/page.js) | Reads a selected DOM subtree with input values removed. |
 | [styles](extension/page.js) | Reads selected computed CSS properties. |
-| [screenshot](extension/worker.js) | Saves a viewport screenshot to a private local file. |
+| [screenshot](extension/worker.js) | Saves the visible viewport, or the full page with `fullViewport: true`. |
 | [click](extension/page.js) | Clicks an element by selector or page reference. |
+| [scroll](extension/scroll.js) | Scrolls the page smoothly without selecting the tab. |
 | [fill](extension/page.js) | Fills an input, select, textarea or editable element. |
 | [key](extension/page.js) | Sends a supported key to the focused element. |
 | [debug](extension/worker.js) | Captures bounded console, exception and network information. |
@@ -136,25 +133,14 @@ billy call screenshot --args '{"tabId":123}'
 
 Running `billy` without arguments shows help. Browser commands offer a numbered host picker in an interactive terminal when multiple hosts are reachable. Use `--socket PATH` to select explicitly or when running from a script or agent. Unreachable stale sockets are ignored; live hosts are preserved. Screenshots return a local path; `--output PATH` chooses a new file without overwriting an existing one. Discovery and connection failures can retry before a request is sent. Browser operations are never blindly repeated; `OUTCOME_UNKNOWN` means a mutation may have completed before its response was lost. Verify page state after actions, and review captured content before sharing it: signed-in pages, HTML, console output, and screenshots may contain private data.
 
-Independent tabs can run concurrently; same-tab mutations and foreground actions remain ordered. Recording is opt-in and visible in the panel. Observations and history stop on affected navigation, revocation or disconnection. Review workflow recordings and use a dry run before replay; registering a generated tool requires explicit approval.
+New tabs open in the background by default. Use `billy call create_tab --args '{"active":true}'` to select a new tab explicitly. Independent tabs can run concurrently; same-tab mutations and foreground actions remain ordered. Event history is opt-in and visible in the panel. Observations and history stop on affected navigation, revocation or disconnection. Review workflow recordings and use a dry run before replay; registering a generated tool requires explicit approval.
 
-To record the visible tab and save a web player:
+Billy’s page feedback shows a cursor and click marker without a yellow border. Screenshots capture the visible viewport by default; use `fullViewport: true` for the full page. Full-page capture can trigger page resize handlers even when the final viewport is unchanged.
 
 ```bash
-billy call start --args '{"tabId":123,"durationMs":30000,"fps":5}'
-# Replace RECORDING_ID with the returned recordingId.
-billy call pause --args '{"recordingId":"RECORDING_ID"}'
-billy call resume --args '{"recordingId":"RECORDING_ID"}'
-billy call stop --args '{"recordingId":"RECORDING_ID"}'
+billy call screenshot --args '{"tabId":123}'
+billy call screenshot --args '{"tabId":123,"fullViewport":true}'
 ```
-
-Open the returned `player.path` in Chrome to play, pause or seek the recording. **Export MP4** encodes it at playback speed; keep the player visible until it finishes. Export requires a browser with a supported MP4 encoder. The browser chooses the downloaded MP4's location according to its download settings.
-
-Stopped frames remain available for 60 seconds so you can retry `stop` if saving fails. Retrieving them does not extend that window. Use **Discard recording** in the extension panel to release them sooner.
-
-Visual recordings contain silent screenshot samples, not audio or frame-perfect video. Defaults are 5 frames per second and a 30-second wall-clock limit; options allow 1–10 FPS and up to 60 seconds, including pauses. The 1.5-million-character frame budget can end a recording sooner. Same-origin navigation can continue recording; crossing origins, revoking access, closing the tab or disconnecting discards it. Event observations and declarative workflows are separate tools.
-
-Players are saved under `~/.billy/tmp/run/{id}/player.html` with a default expiry of three days. On `stop`, use `--recording-dir ROOT` and `--recording-expiry-days DAYS` to override the location and expiry, or set `BILLY_RECORDING_DIR` and `BILLY_RECORDING_EXPIRY_DAYS`; CLI flags take precedence. `stop` rejects `--output`. Saving another recording cleans up expired owned runs in the selected directory; no cleanup runs in the background. Downloaded MP4 files are separate and are not deleted by Billy. Recording and export require neither Playwright nor FFmpeg at runtime.
 
 To discover and use the new inspection tools:
 

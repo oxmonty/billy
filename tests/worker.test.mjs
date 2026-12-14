@@ -109,69 +109,11 @@ test('refresh does not retry a failed reload', async () => {
   assert.equal(attempts, 1);
 });
 
-test('visual recording uses approval and exposes pause, resume and stop independently of clicks', async () => {
-  const f = fixture();
-  let frame = 0;
-  f.api.debugger.sendCommand = async () => ({ data: Buffer.from([255, 216, 255, frame++]).toString('base64') });
-  const pending = f.controller.request({ id: 1, tool: 'start', args: { tabId: 1 } });
-  await approve(f);
-  const started = (await pending).result;
-  assert.equal(started.state, 'recording');
-  assert.equal(started.frameCount, 1);
-  assert.equal(f.controller.state().videos.length, 1);
-  const args = { recordingId: started.recordingId };
-  assert.equal((await f.controller.request({ id: 2, tool: 'pause', args })).result.state, 'paused');
-  assert.equal((await f.controller.request({ id: 3, tool: 'resume', args })).result.state, 'recording');
-  await tick();
-  const click = f.controller.request({ id: 4, tool: 'click', args: { tabId: 1, selector: '#button' } });
-  await approve(f);
-  assert.ok((await click).result);
-  const stopped = (await f.controller.request({ id: 5, tool: 'stop', args })).result;
-  assert.equal(stopped.state, 'stopped');
-  assert.ok(stopped.frames.length >= 2);
-  assert.equal(f.controller.state().videos[0].state, 'stopped');
-  assert.deepEqual((await f.controller.request({ id: 6, tool: 'stop', args })).result, stopped);
-  await f.panel({ type: 'discardVideo', id: started.recordingId });
-  assert.equal(f.controller.state().videos.length, 0);
-  assert.equal(f.calls.filter(([name]) => name === 'attach').length, 1);
-  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
-});
-
-test('visual recordings are discarded on revocation, cross-origin navigation and disconnect', async () => {
-  for (const action of ['revoke', 'navigate', 'disconnect']) {
-    const f = fixture({ codexOrigins: ['https://example.com'] });
-    f.api.debugger.sendCommand = async () => ({ data: '/9j/AA==' });
-    const started = (await f.controller.request({ id: 1, tool: 'start', args: { tabId: 1 } })).result;
-    if (action === 'navigate') {
-      f.tabs.get(1).url = 'https://other.example/';
-      f.api.tabs.onUpdated.emit(1, { url: 'https://other.example/' });
-    } else await f.panel({ type: action, origin: 'https://example.com' });
-    await tick();
-    assert.equal(f.controller.state().videos.length, 0);
-    assert.equal((await f.controller.request({ id: 2, tool: 'stop', args: { recordingId: started.recordingId } })).error.code, 'INVALID_ARGUMENT');
-    assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
-  }
-});
-
 test('removed tool names are not aliases', async () => {
   const f = fixture();
-  for (const tool of ['tabs_create', 'tabs_context', 'read_page', 'capture_animation']) {
+  for (const tool of ['tabs_create', 'tabs_context', 'read_page', 'capture_animation', 'start', 'pause', 'resume', 'stop']) {
     assert.equal((await f.controller.request({ id: tool, tool, args: {} })).error.code, 'UNKNOWN_TOOL');
   }
-});
-
-test('a stalled visual capture expires and releases its debugger lease', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
-  const f = fixture({ codexOrigins: ['https://example.com'] });
-  f.api.debugger.sendCommand = () => new Promise(() => {});
-  const pending = f.controller.request({ id: 1, tool: 'start', args: { tabId: 1, durationMs: 1000 } });
-  await tick();
-  t.mock.timers.tick(1000);
-  const started = (await pending).result;
-  assert.equal(started.state, 'stopped');
-  const stopped = await f.controller.request({ id: 2, tool: 'stop', args: { recordingId: started.recordingId } });
-  assert.deepEqual(stopped.result.frames, []);
-  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
 });
 
 test('once approves one operation; denial does not cancel queued mutations', async () => {
@@ -422,7 +364,7 @@ test('native protocol requires a finite request deadline', async () => {
   assert.equal((await f.api.tabGroups.get(7)).color, 'yellow');
   const created = await f.controller.request({ id: 2, tool: 'create_tab' });
   assert.equal(created.result.url, 'about:blank');
-  assert.equal(f.tabs.get(created.result.tabId).active, true);
+  assert.equal(f.tabs.get(created.result.tabId).active, false);
   assert.equal(f.tabs.get(created.result.tabId).groupId, 7);
   assert.equal((await f.api.tabGroups.get(7)).color, 'yellow');
  });
@@ -483,11 +425,11 @@ test('click feedback is noninteractive, reused, and removed after activity', () 
   assert.ok('inert' in overlay.host.attributes);
   assert.match(overlay.host.style.cssText, /pointer-events:none!important/);
   assert.equal(overlay.cursor.style.transform, 'translate(120px, 90px)');
-  assert.equal(f.animations.length, 3);
+  assert.equal(f.animations.length, 2);
   runPage(f.context);
   assert.equal(f.context.document.documentElement.children.length, 1);
   assert.equal(f.target.clicks, 2);
-  assert.equal(f.animations[0].canceled, false);
+  assert.equal(f.animations[0].canceled, true);
   assert.equal(f.animations[1].canceled, true);
   assert.equal(f.timers.size, 1);
   [...f.timers.values()][0]();
@@ -930,4 +872,80 @@ test('article URL loading cannot extend the original request deadline', async ()
   assert.equal(response.error.code, 'REQUEST_TIMEOUT');
   assert.equal(f.calls.some(([name]) => name === 'script'), false);
   assert.equal(f.calls.filter(([name]) => name === 'navigate').length, 1);
+});
+
+
+test('full-page screenshot validates its flag before approval and bounds capture geometry', async () => {
+  for (const tool of ['screenshot']) {
+    const f = fixture();
+    for (const value of ['true', null, 1]) {
+      const response = await f.controller.request({ id: 1, tool, args: { tabId: 1, fullViewport: value } });
+      assert.equal(response.error.code, 'INVALID_ARGUMENT');
+      assert.equal(f.controller.state().pending, null);
+    }
+  }
+  const f = fixture({ codexOrigins: ['https://example.com'] });
+  const commands = [];
+  f.api.scripting.executeScript = async () => [{ result: 2 }];
+  f.api.debugger.sendCommand = async (_target, method, params) => {
+    commands.push([method, params]);
+    return method === 'Page.getLayoutMetrics' ? { cssContentSize: { x: 0, y: 0, width: 1440, height: 3000 } } : { data: '/9j/AA==' };
+  };
+  const response = await f.controller.request({ id: 2, tool: 'screenshot', args: { tabId: 1, fullViewport: true } });
+  assert.equal(response.result.mimeType, 'image/jpeg');
+  assert.deepEqual(commands.at(-1)[1].clip, { x: 0, y: 0, width: 1440, height: 3000, scale: 0.5 });
+  assert.equal(commands.at(-1)[1].captureBeyondViewport, true);
+  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+});
+
+test('full-page screenshot rejects excessive geometry and navigation before capture', async () => {
+  for (const change of ['dimensions', 'navigation']) {
+    const f = fixture({ codexOrigins: ['https://example.com'] });
+    let captures = 0;
+    f.api.debugger.sendCommand = async (_target, method) => {
+      if (method === 'Page.captureScreenshot') { captures++; return { data: '/9j/AA==' }; }
+      if (change === 'navigation') f.tabs.get(1).url = 'https://other.example/';
+      return { cssContentSize: { x: 0, y: 0, width: 1440, height: change === 'dimensions' ? 100000 : 3000 } };
+    };
+    const response = await f.controller.request({ id: 1, tool: 'screenshot', args: { tabId: 1, fullViewport: true } });
+    assert.ok(response.error);
+    if (change === 'dimensions') assert.equal(response.error.code, 'CAPTURE_LIMIT_EXCEEDED');
+    assert.equal(captures, 0);
+    assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+  }
+});
+
+test('navigation cancels hung screenshots and releases their debugger consumer', async () => {
+  const f = fixture({ codexOrigins: ['https://example.com'] });
+  let finish;
+  f.api.debugger.sendCommand = () => new Promise(resolve => { finish = resolve; });
+  const capture = f.controller.request({ id: 2, tool: 'screenshot', args: { tabId: 1 } });
+  await tick();
+  assert.equal(typeof finish, 'function');
+  f.tabs.get(1).status = 'loading';
+  f.api.tabs.onUpdated.emit(1, { status: 'loading' });
+  const response = await capture;
+  assert.equal(response.error.code, 'PAGE_CHANGED');
+  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+  finish({ data: '/9j/AA==' });
+  await tick();
+  assert.equal(f.calls.filter(([name]) => name === 'detach').length, 1);
+});
+
+test('new managed tabs default to background and accept explicit activation', async () => {
+  for (const active of [undefined, false, true]) {
+    const f = fixture();
+    const response = await f.controller.request({ id: 1, tool: 'create_tab', args: active === undefined ? {} : { active } });
+    assert.equal(f.tabs.get(response.result.tabId).active, active === true);
+  }
+  for (const active of [null, 1, 'true']) {
+    const f = fixture();
+    const response = await f.controller.request({ id: 1, tool: 'create_tab', args: { active } });
+    assert.equal(response.error.code, 'INVALID_ARGUMENT');
+    assert.equal(f.tabs.has(3), false);
+  }
+  const f = fixture();
+  f.tabs.get(1).groupId = -1;
+  const response = await f.controller.request({ id: 1, tool: 'list_tabs', args: { createIfEmpty: true } });
+  assert.equal(f.tabs.get(response.result.tabs[0].tabId).active, false);
 });

@@ -1,10 +1,10 @@
 import { postResponse } from './transport.js';
 import { pageOperation } from './page.js';
+import { scrollPage } from './scroll.js';
 import { TOOLS, registry } from './registry.js';
 import { createScheduler } from './scheduler.js';
 import { createDebugger, observeDebugger } from './capture.js';
 import { instrumentationOperation } from './instrumentation.js';
-import { createRecorder } from './recording.js';
 
 const HOST = 'com.oxmonty.codex_chrome';
 const MAX_PENDING = 20;
@@ -39,10 +39,10 @@ export function createController(api) {
   let count = 0;
   const scheduler = createScheduler();
   const debuggerSessions = createDebugger(api);
+  const screenshotQueues = new Map();
   const operations = new Map();
   const approvals = [];
   const observations = new Map();
-  const recorder = createRecorder({ capture: captureVideoFrame, onChange: () => broadcast() });
   let settings = { permissions: { timeout: 120, popup_retries: 3, retry_delay_ms: 1000 }, browser: { max_pending: 20, group_name: 'Billy', group_color: 'yellow' }, capture: { max_duration_ms: 5000, max_events: 1000 }, screenshot: { quality: 60 }, tools: { disabled: [] }, history: { enabled: false, retention_seconds: 60 } };
   let unsafeBrowsing = false;
   const historyStopped = new Set();
@@ -59,10 +59,10 @@ export function createController(api) {
       try { return originOf(origin) === origin; } catch { return false; }
     }));
   });
-  const state = () => ({ connected: port !== null, pending: pending ? { id: pending.id, origin: pending.origin, tool: pending.tool, tabId: pending.tabId } : null, grants: [...grants].sort(), error, activity: activity.map(item => ({ ...item })), historyError, unsafeBrowsing, observations: observations.size, videos: recorder.list(), recordings: [...observations.values()].filter(session => session.recording).map(session => ({ id: session.id, tabId: session.tabId, kind: session.recording })) });
+  const state = () => ({ connected: port !== null, pending: pending ? { id: pending.id, origin: pending.origin, tool: pending.tool, tabId: pending.tabId } : null, grants: [...grants].sort(), error, activity: activity.map(item => ({ ...item })), historyError, unsafeBrowsing, observations: observations.size, recordings: [...observations.values()].filter(session => session.recording).map(session => ({ id: session.id, tabId: session.tabId, kind: session.recording })) });
   function broadcast() {
     void api.runtime.sendMessage({ type: 'stateChanged', state: state() }).catch(() => {});
-    void api.action.setBadgeText({ text: pending ? '?' : recorder.list().some(item => item.state === 'recording') ? 'REC' : '' }).catch(() => {});
+    void api.action.setBadgeText({ text: pending ? '?' : '' }).catch(() => {});
   }
   function saveActivity() {
     const snapshot = activity.map(item => ({ ...item }));
@@ -85,11 +85,11 @@ export function createController(api) {
     for (const approval of [...approvals]) settleApproval(approval, new Error(message));
     for (const session of observations.values()) void cleanupObservation(session);
     observations.clear();
-    void recorder.discard();
     broadcast();
   }
   const check = (generation) => {
     if (generation.cancelled || generation.epoch !== epoch) throw new Error('Operation canceled; submit a new request.');
+    if (generation.pageChanged) throw new Error('Page navigated during capture.');
     if (Date.now() >= generation.expiresAt) throw new Error('Operation deadline expired; submit a new request.');
   };
   async function existingGroup() {
@@ -115,10 +115,10 @@ export function createController(api) {
     if (!group || tab.groupId !== group.id) throw new Error('Tab is outside the managed Billy group.');
     return tab;
   }
-  async function createTab(generation) {
+  async function createTab(generation, active = false) {
     const group = await existingGroup();
     check(generation);
-    const tab = await api.tabs.create({ url: 'about:blank', active: true, ...(group ? { windowId: group.windowId } : {}) });
+    const tab = await api.tabs.create({ url: 'about:blank', active, ...(group ? { windowId: group.windowId } : {}) });
     try {
       check(generation);
       const id = await api.tabs.group(group ? { tabIds: [tab.id], groupId: group.id } : { tabIds: [tab.id] });
@@ -203,37 +203,70 @@ export function createController(api) {
     if (tab.url !== url || (tab.pendingUrl && tab.pendingUrl !== url)) throw new Error('Page navigated during operation; request approval for the current page.');
     return tab;
   }
+  function withScreenshot(tabId, generation, operation) {
+    const previous = screenshotQueues.get(tabId);
+    let cancelled = false, interrupt;
+    const interrupted = new Promise((_, reject) => { interrupt = reject; });
+    const work = (previous?.promise || Promise.resolve()).catch(() => {}).then(() => {
+      if (cancelled) throw new Error('Page navigated during capture.');
+      return operation();
+    });
+    const entry = {
+      promise: Promise.race([work, interrupted]),
+      cancel() {
+        cancelled = true; generation.pageChanged = true;
+        previous?.cancel();
+        interrupt(new Error('Page navigated during capture.'));
+      },
+    };
+    screenshotQueues.set(tabId, entry);
+    return entry.promise.finally(() => {
+      if (screenshotQueues.get(tabId) === entry) screenshotQueues.delete(tabId);
+    });
+  }
   async function captureFrame(tabId, url, generation, clip) {
+    check(generation);
     const release = await debuggerSessions.acquire(tabId);
     try {
-      await unchanged(tabId, url, generation);
-      const capture = await api.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: settings.screenshot.quality, captureBeyondViewport: false, ...(clip ? { clip: { ...clip, scale: 1 } } : {}) });
-      await unchanged(tabId, url, generation);
-      if (typeof capture.data !== 'string' || capture.data.length > 250000) throw Object.assign(new Error('Capture frame exceeds transport limit.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
-      return { timestamp: Date.now(), mimeType: 'image/jpeg', data: capture.data };
+      return await withScreenshot(tabId, generation, async () => {
+        await unchanged(tabId, url, generation);
+        const capture = await api.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: settings.screenshot.quality, captureBeyondViewport: false, ...(clip ? { clip: { ...clip, scale: 1 } } : {}) });
+        await unchanged(tabId, url, generation);
+        if (typeof capture.data !== 'string' || capture.data.length > 250000) throw Object.assign(new Error('Capture frame exceeds transport limit.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
+        return { timestamp: Date.now(), mimeType: 'image/jpeg', data: capture.data };
+      });
     } finally { await release(); }
   }
-  async function captureVideoFrame(session) {
-    const generation = { epoch, expiresAt: Math.min(session.deadline, Date.now() + 2000) };
-    let timer;
-    // The recording owns a debugger lease; bound each borrowed capture so stop can release it.
-    const capture = async () => {
-      const tab = await managedTab(session.tabId);
-      check(generation);
-      if (originOf(tab.url) !== session.origin || tab.pendingUrl && originOf(tab.pendingUrl) !== session.origin) throw new Error('Recording left its approved origin.');
-      if (tab.status === 'loading' || tab.pendingUrl && tab.pendingUrl !== tab.url) return null;
-      const frame = await api.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', { format: 'jpeg', quality: Math.min(settings.screenshot.quality, 50), captureBeyondViewport: false });
-      check(generation);
-      await unchanged(tab.id, tab.url, generation);
-      if (typeof frame.data !== 'string' || frame.data.length > 250000) throw Object.assign(new Error('Recording frame exceeds capture limit.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
-      return { mimeType: 'image/jpeg', data: frame.data, timestamp: Date.now() };
-    };
+  async function captureScreenshot(tabId, url, generation, fullViewport) {
+    check(generation);
+    const release = await debuggerSessions.acquire(tabId);
+    let result;
     try {
-      return await Promise.race([capture(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Recording frame capture timed out.')), Math.max(0, generation.expiresAt - Date.now())); })]);
-    } catch (failure) {
-      if (/Page navigated/.test(failure.message)) return null;
-      throw failure;
-    } finally { clearTimeout(timer); }
+      result = await withScreenshot(tabId, generation, async () => {
+        const target = { tabId };
+        await unchanged(tabId, url, generation);
+        let clip;
+        if (fullViewport === true) {
+          const metrics = await api.debugger.sendCommand(target, 'Page.getLayoutMetrics');
+          await unchanged(tabId, url, generation);
+          const size = metrics.cssContentSize;
+          if (!size || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(size[key])) || size.width <= 0 || size.height <= 0 || size.width > 16384 || size.height > 32768 || size.width * size.height > 32 * 1024 * 1024) throw Object.assign(new Error('Full-page screenshot exceeds the dimension or pixel limit.'), { code: 'CAPTURE_LIMIT_EXCEEDED' });
+          const ratio = await api.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => devicePixelRatio });
+          await unchanged(tabId, url, generation);
+          const dpr = ratio[0]?.result;
+          if (!Number.isFinite(dpr) || dpr <= 0) throw new Error('Could not determine the screenshot pixel ratio.');
+          clip = { ...size, scale: 1 / dpr };
+        }
+        const capture = await api.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: settings.screenshot.quality, captureBeyondViewport: fullViewport === true, ...(clip ? { clip } : {}) });
+        await unchanged(tabId, url, generation);
+        if (typeof capture.data !== 'string' || capture.data.length > 900000) throw new Error('Screenshot exceeds transport limit; reduce the viewport size.');
+        return { mimeType: 'image/jpeg', data: capture.data };
+      });
+    } finally {
+      await release();
+    }
+    await unchanged(tabId, url, generation);
+    return result;
   }
   async function startHistory(tab, origin, generation) {
     if (!settings.history.enabled || historyStopped.has(tab.id) || [...observations.values()].some(session => session.tabId === tab.id && session.recording === 'history')) return;
@@ -264,23 +297,12 @@ export function createController(api) {
   async function perform(tool, args, generation) {
     await ready;
     check(generation);
-    if (['pause', 'resume', 'stop'].includes(tool)) {
-      const session = recorder.get(args.recordingId);
-      if (!session) throw Object.assign(new Error('Unknown visual recording.'), { code: 'INVALID_ARGUMENT' });
-      const current = await managedTab(session.tabId);
-      checkExpectedOrigin(current, generation);
-      if (originOf(current.url) !== session.origin || current.pendingUrl && originOf(current.pendingUrl) !== session.origin) {
-        await recorder.discard(item => item.id === session.id);
-        throw Object.assign(new Error('Recording left its approved origin.'), { code: 'PAGE_CHANGED' });
-      }
-      generation.origin = session.origin;
-      check(generation);
-      const result = await recorder[tool](args.recordingId);
-      check(generation);
-      return result;
-    }
+    if (tool === 'screenshot' && args.fullViewport !== undefined && typeof args.fullViewport !== 'boolean') throw Object.assign(new Error('fullViewport must be a boolean.'), { code: 'INVALID_ARGUMENT' });
     if (tool === 'refresh' && args.hard !== undefined && typeof args.hard !== 'boolean') throw Object.assign(new Error('hard must be a boolean.'), { code: 'INVALID_ARGUMENT' });
-    if (tool === 'create_tab') return createTab(generation);
+    if (tool === 'create_tab') {
+      if (args.active !== undefined && typeof args.active !== 'boolean') throw Object.assign(new Error('active must be a boolean.'), { code: 'INVALID_ARGUMENT' });
+      return createTab(generation, args.active === true);
+    }
     if (tool === 'list_tabs') {
       const group = await existingGroup();
       check(generation);
@@ -322,16 +344,6 @@ export function createController(api) {
     const origin = originOf(url);
     await approve(origin, tool, tab.id, generation);
     await unchanged(tab.id, url, generation);
-    if (tool === 'start') {
-      const release = await debuggerSessions.acquire(tab.id);
-      try {
-        await unchanged(tab.id, url, generation);
-        const recording = await recorder.start({ tabId: tab.id, origin, durationMs: args.durationMs, fps: args.fps, release });
-        try { check(generation); }
-        catch (failure) { await recorder.discard(session => session.id === recording.recordingId); throw failure; }
-        return recording;
-      } catch (failure) { await release(); throw failure; }
-    }
     if (tool === 'refresh') {
       const hard = args.hard ?? false;
       await api.tabs.reload(tab.id, { bypassCache: hard });
@@ -339,6 +351,12 @@ export function createController(api) {
       return { tabId: tab.id, hard, note: 'Refresh started. Read the page separately; redirected origins require their own approval.' };
     }
     if (!['start_observation', 'record_workflow', 'stop_observation', 'stop_workflow'].includes(tool)) await startHistory(tab, origin, generation);
+    if (tool === 'scroll') {
+      const results = await api.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', func: scrollPage, args: [args, url, generation.expiresAt] });
+      await unchanged(tab.id, url, generation);
+      if (!results[0] || results[0].error || results[0].result === undefined) throw new Error(results[0]?.error?.message || 'Could not scroll the page.');
+      return results[0].result;
+    }
     if (tool === 'debug') {
       const durationMs = args.durationMs ?? Math.min(2000, settings.capture.max_duration_ms);
       if (!Number.isInteger(durationMs) || durationMs < 100 || durationMs > settings.capture.max_duration_ms) throw new Error('durationMs must be an integer from 100 to 5000.');
@@ -387,21 +405,7 @@ export function createController(api) {
       await unchanged(tab.id, url, generation);
       return { events, truncated, durationMs, note: 'Bounded capture, not a historical network log. No request bodies, response bodies, cookies, or headers are collected.' };
     }
-    if (tool === 'screenshot') {
-      const target = { tabId: tab.id };
-      let release;
-      let data;
-      try {
-        release = await debuggerSessions.acquire(tab.id);
-        await unchanged(tab.id, url, generation);
-        const capture = await api.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: settings.screenshot.quality, captureBeyondViewport: false });
-        await unchanged(tab.id, url, generation);
-        if (typeof capture.data !== 'string' || capture.data.length > 900000) throw new Error('Screenshot exceeds transport limit; reduce the viewport size.');
-        data = capture.data;
-      } finally { if (release) await release(); }
-      await unchanged(tab.id, url, generation);
-      return { mimeType: 'image/jpeg', data };
-    }
+    if (tool === 'screenshot') return captureScreenshot(tab.id, url, generation, args.fullViewport === true);
     if (['article', 'component', 'animation', 'start_observation', 'get_observation', 'stop_observation', 'history', 'record_workflow', 'stop_workflow'].includes(tool)) {
       if (['animation', 'start_observation', 'record_workflow'].includes(tool)) {
         const maxDuration = tool === 'record_workflow' ? 300000 : args.history ? 60000 : settings.capture.max_duration_ms;
@@ -544,7 +548,7 @@ export function createController(api) {
     const generation = { epoch, expectedOrigin: message.expectedOrigin, expiresAt: message.expiresAt, allowUnsafeBrowsing: message.allowUnsafeBrowsing === true };
     operations.set(message.id, generation);
     unsafeBrowsing = generation.allowUnsafeBrowsing;
-    const result = scheduler.run({ tabId: message.args?.tabId ?? recorder.get(message.args?.recordingId)?.tabId ?? observations.get(message.args?.observationId)?.tabId ?? 'global', mode: message.tool === 'read' || message.tool === 'article' && message.args?.fallback ? 'write' : registry.tools[message.tool]?.mode || 'write', foreground: ['create_tab', 'click', 'fill', 'key', 'animation'].includes(message.tool) || message.tool === 'article' && (message.args?.fallback === true || message.args?.url !== undefined) }, async () => {
+    const result = scheduler.run({ tabId: message.args?.tabId ?? observations.get(message.args?.observationId)?.tabId ?? 'global', mode: message.tool === 'read' || message.tool === 'article' && message.args?.fallback ? 'write' : registry.tools[message.tool]?.mode || 'write', foreground: ['create_tab', 'click', 'fill', 'key', 'animation'].includes(message.tool) || message.tool === 'article' && (message.args?.fallback === true || message.args?.url !== undefined) }, async () => {
       await ready;
       generation.activityId = crypto.randomUUID();
       activity.push({ id: generation.activityId, time: Date.now(), tool: message.tool, status: 'running', origin: null });
@@ -583,8 +587,6 @@ export function createController(api) {
     if (message.type === 'connect') {
       await api.storage.local.set({ autoConnectDisabled: false });
       connect();
-    } else if (message.type === 'discardVideo') {
-      await recorder.discard(session => session.id === message.id);
     } else if (message.type === 'disconnect') {
       await api.storage.local.set({ autoConnectDisabled: true });
       const connection = port;
@@ -630,7 +632,6 @@ export function createController(api) {
       activity = [];
       await saveActivity();
     } else if (message.type === 'revoke') {
-      void recorder.discard(session => session.origin === message.origin);
       grants.delete(message.origin);
       for (const operation of operations.values()) if (operation.origin === message.origin) operation.cancelled = true;
       for (const approval of [...approvals]) if (approval.origin === message.origin) settleApproval(approval, new Error('Site permission revoked; operation canceled.'));
@@ -661,14 +662,12 @@ export function createController(api) {
     if (pending) { pending.closed = true; settleApproval(pending, new Error('Approval window closed; request canceled.')); }
   }
   api.tabs.onUpdated?.addListener((tabId, changes) => {
-    if (changes.url) void recorder.discard(session => {
-      if (session.tabId !== tabId) return false;
-      try { return originOf(changes.url) !== session.origin; } catch { return true; }
-    });
+    // Chrome can leave an old-document screenshot pending after navigation.
+    // Cancel that document's camera queue; late responses still fail URL/deadline checks.
+    if (changes.status === 'loading') screenshotQueues.get(tabId)?.cancel();
     if (!changes.url && changes.status !== 'loading') return;
     for (const [id, session] of observations) if (session.tabId === tabId) { observations.delete(id); void cleanupObservation(session); }
   });
-  api.tabs.onRemoved?.addListener(tabId => { void recorder.discard(session => session.tabId === tabId); });
   return { request, panel, state, ready, start, windowClosed };
 }
 

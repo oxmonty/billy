@@ -1,4 +1,4 @@
-"""Browser tools, recording and setup commands with JSON output."""
+"""Browser tools and setup commands with JSON output."""
 
 import argparse
 import json
@@ -30,10 +30,6 @@ def parser():
     root.add_argument("--timeout", type=float)
     root.add_argument("--config")
     root.add_argument("--output")
-    root.add_argument("--recording-dir", help="Parent directory for saved recording runs")
-    root.add_argument(
-        "--recording-expiry-days", type=float, help="Recording run retention in days (default: 3)"
-    )
     root.add_argument("--format", choices=["json", "markdown"], default="json")
     root.add_argument("--extension-id", default="fgahhfdnbefbjglmhnhpfmcdejppbehh")
     root.add_argument("--install", action="store_true")
@@ -119,15 +115,6 @@ def materialize(value, config):
 
 
 def call(tool, args, options, config):
-    recording_settings = None
-    if tool == "stop":
-        from .recording import resolve_recording_settings
-
-        if options.output:
-            raise ValueError("Use --recording-dir for recording runs instead of --output")
-        recording_settings = resolve_recording_settings(
-            options.recording_dir, options.recording_expiry_days
-        )
     from . import workflows
 
     if tool in config.tools.disabled:
@@ -167,23 +154,6 @@ def call(tool, args, options, config):
         from .artifacts import load_host_artifact
 
         response["result"] = load_host_artifact(response["result"].get("artifact"))
-    if tool == "stop":
-        from .recording import save_recording
-
-        directory, expiry_days = recording_settings
-        try:
-            return {
-                "result": save_recording(
-                    response["result"], config, directory=directory, expiry_days=expiry_days
-                )
-            }
-        except (OSError, ValueError) as failure:
-            response = error(str(failure), "ARTIFACT_WRITE_FAILED")
-            response["error"].update(
-                recordingId=args["recordingId"],
-                recovery="Fix the storage error and retry stop with the same recordingId before the 60-second stopped-recording retention window expires.",
-            )
-            return response
     if tool == "animation" and args.get("filmstrip"):
         from .artifacts import save_filmstrip
 

@@ -99,7 +99,17 @@ class PackageTests(unittest.TestCase):
             result, described = self.cli("tools", "describe", name)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(described["result"], registry()["tools"][name])
-        for old in ("tabs_context", "tabs_create", "read_page", "inspect_dom", "read_article"):
+        for old in (
+            "tabs_context",
+            "tabs_create",
+            "read_page",
+            "inspect_dom",
+            "read_article",
+            "start",
+            "pause",
+            "resume",
+            "stop",
+        ):
             self.assertNotIn(old, names)
             result, response = self.cli("call", old)
             self.assertEqual(result.returncode, 1)
@@ -293,34 +303,13 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workflows.replay(self.workflow(), {"tab": "123"}, load_config(), dry_run=True)
         value = self.workflow().model_dump()
-        for tool in ("replay", "start", "pause", "resume", "stop"):
+        for tool in ("replay", "generate_tool", "record_workflow", "stop_workflow"):
             value["steps"][0]["tool"] = tool
             with (
                 self.subTest(tool=tool),
                 self.assertRaisesRegex(ValueError, "Unsupported workflow"),
             ):
                 workflows.validate(value)
-
-    def test_recording_storage_settings_are_checked_before_stop(self):
-        from billy.cli import call, parser
-
-        options = parser().parse_args(["call", "stop", "--recording-expiry-days", "0"])
-        with patch("billy.cli.request") as request, self.assertRaises(ValueError):
-            call("stop", {"recordingId": "video"}, options, load_config())
-        request.assert_not_called()
-
-    def test_recording_save_failure_returns_retry_handle(self):
-        from billy.cli import call, parser
-
-        options = parser().parse_args(["call", "stop"])
-        with (
-            patch("billy.cli.request", return_value={"result": {}}),
-            patch("billy.recording.save_recording", side_effect=OSError("Disk full")),
-        ):
-            response = call("stop", {"recordingId": "video"}, options, load_config())
-        self.assertEqual(response["error"]["code"], "ARTIFACT_WRITE_FAILED")
-        self.assertEqual(response["error"]["recordingId"], "video")
-        self.assertIn("60-second", response["error"]["recovery"])
 
 
 if __name__ == "__main__":

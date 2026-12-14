@@ -20,10 +20,8 @@ export function pageOperation(tool, args, expectedURL, expiresAt, phase) {
         const host = document.createElement('div');
         host.setAttribute('aria-hidden', 'true');
         host.setAttribute('inert', '');
-        host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;box-shadow:inset 0 0 0 3px #facc15!important;';
+        host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;';
         const shadow = host.attachShadow({ mode: 'closed' });
-        const border = document.createElement('div');
-        border.style.cssText = 'position:fixed;inset:0;box-shadow:inset 0 0 22px #facc15cc,inset 0 0 44px #facc1580,inset 0 0 66px #facc1540;pointer-events:none;';
         const cursor = document.createElement('div');
         cursor.style.cssText = 'position:fixed;left:0;top:0;width:22px;height:28px;filter:drop-shadow(0 1px 2px #0005);will-change:transform;pointer-events:none;display:none;';
         const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -38,10 +36,16 @@ export function pageOperation(tool, args, expectedURL, expiresAt, phase) {
         shape.setAttribute('stroke-linejoin', 'round');
         arrow.append(shape);
         cursor.append(arrow);
-        shadow.append(border, cursor);
+        shadow.append(cursor);
         document.documentElement.append(host);
-        overlay = { host, shadow, border, cursor, x: 24, y: 24, animations: [] };
+        overlay = { host, shadow, cursor, x: 24, y: 24, animations: [] };
         globalThis.__billyFeedback = overlay;
+      }
+      // Remove the previous border treatment when an existing page keeps its feedback object.
+      if (overlay.border) {
+        overlay.pulse?.cancel(); overlay.border.remove();
+        overlay.host.style.removeProperty('box-shadow');
+        delete overlay.border; delete overlay.pulse;
       }
       clearTimeout(overlay.timer);
       overlay.timer = setTimeout(() => {
@@ -49,9 +53,6 @@ export function pageOperation(tool, args, expectedURL, expiresAt, phase) {
         if (globalThis.__billyFeedback === overlay) delete globalThis.__billyFeedback;
       }, 15000);
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!reduced && !overlay.pulse) overlay.pulse = overlay.border.animate([
-        { opacity: 0.6 }, { opacity: 1 }, { opacity: 0.6 },
-      ], { duration: 2000, easing: 'ease-in-out', iterations: Infinity });
       let duration = 0;
       if (target) {
         for (const animation of overlay.animations) animation.cancel();

@@ -135,7 +135,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(request["tool"], name)
             self.reply({"id": request["id"], "result": {"ok": True}})
             self.assertEqual(read_frame(client.recv), {"result": {"ok": True}})
-        for name in ("tabs_context", "tabs_create"):
+        for name in ("tabs_context", "tabs_create", "start", "pause", "resume", "stop"):
             client = self.client({"tool": name, "args": {}})
             self.assertEqual(read_frame(client.recv)["error"]["code"], "UNKNOWN_TOOL")
         self.assertEqual(select.select([self.process.stdout], [], [], 0.05)[0], [])
@@ -291,70 +291,6 @@ class NativeTests(unittest.TestCase):
                 cli.kill()
                 cli.communicate()
 
-    def test_cli_stop_saves_managed_player_with_recording_overrides(self):
-        self.start(timeout=3)
-        directory = Path(self.home.name) / "recordings"
-        env = dict(
-            self.env,
-            BILLY_RECORDING_DIR=str(Path(self.home.name) / "ignored"),
-            BILLY_RECORDING_EXPIRY_DAYS="10",
-        )
-        cli = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "billy",
-                "call",
-                "stop",
-                "--args",
-                '{"recordingId":"video"}',
-                "--recording-dir",
-                str(directory),
-                "--recording-expiry-days",
-                "2",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-        try:
-            request = self.chrome_request()
-            self.assertEqual(request["tool"], "stop")
-            self.reply(
-                {
-                    "id": request["id"],
-                    "result": {
-                        "recordingId": "video",
-                        "tabId": 1,
-                        "state": "stopped",
-                        "durationMs": 1000,
-                        "frames": [
-                            {
-                                "mimeType": "image/jpeg",
-                                "data": base64.b64encode(b"\xff\xd8\xfffixture").decode(),
-                                "timestamp": 0,
-                            }
-                        ],
-                        "truncated": False,
-                    },
-                }
-            )
-            stdout, stderr = cli.communicate(timeout=5)
-            self.assertEqual(cli.returncode, 0, stderr)
-            result = json.loads(stdout)["result"]
-            player = Path(result["player"]["path"])
-            self.assertEqual(player.parent.parent, directory.resolve())
-            self.assertEqual(player.name, "player.html")
-            self.assertEqual(stat.S_IMODE(player.stat().st_mode), 0o600)
-            self.assertIn("Export MP4", player.read_text())
-            self.assertNotIn("frames", result)
-            self.assertAlmostEqual(result["expiresAt"] - time.time(), 2 * 86400, delta=10)
-            self.assertFalse((Path(self.home.name) / "ignored").exists())
-        finally:
-            if cli.poll() is None:
-                cli.kill()
-                cli.communicate()
-
     def test_cli_requires_selection_for_multiple_sockets(self):
         self.start()
         other = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -436,6 +372,35 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(result["largeResult"])
         self.assertEqual(json.loads(path.read_text())["text"], "x" * 1100000)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_native_response_rejects_more_than_32_chunks(self):
+        self.start(timeout=3)
+        conn = self.client({"tool": "read", "args": {"tabId": 1}})
+        forwarded = self.chrome_request()
+        self.reply(
+            {
+                "id": forwarded["id"],
+                "chunk": {"index": 0, "total": 33, "data": ""},
+            }
+        )
+        response = read_frame(conn.recv)
+        self.assertEqual(response["error"]["code"], "HOST_UNAVAILABLE")
+        self.assertIn("exceed limits", response["error"]["message"])
+
+    def test_native_response_rejects_transfer_above_4_mib(self):
+        self.start(timeout=5)
+        conn = self.client({"tool": "read", "args": {"tabId": 1}})
+        forwarded = self.chrome_request()
+        for index in range(17):
+            self.reply(
+                {
+                    "id": forwarded["id"],
+                    "chunk": {"index": index, "total": 17, "data": "x" * 262144},
+                }
+            )
+        response = read_frame(conn.recv)
+        self.assertEqual(response["error"]["code"], "HOST_UNAVAILABLE")
+        self.assertIn("exceeds 4 MiB", response["error"]["message"])
 
     def test_write_timeout_reports_unknown_outcome(self):
         self.start(timeout=0.2)

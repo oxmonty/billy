@@ -1,109 +1,6 @@
 {
   "version": 1,
   "tools": {
-    "start": {
-      "description": "Start a bounded silent visual recording of a Billy-managed tab.",
-      "category": "recording",
-      "mode": "observe",
-      "permissions": [
-        "origin_access"
-      ],
-      "retryable": false,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "tabId": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "durationMs": {
-            "type": "integer",
-            "minimum": 1000,
-            "maximum": 60000,
-            "default": 30000
-          },
-          "fps": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 10,
-            "default": 5
-          }
-        },
-        "required": [
-          "tabId"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "pause": {
-      "description": "Pause a visual recording without extending its wall-clock deadline.",
-      "category": "recording",
-      "mode": "write",
-      "permissions": [
-        "origin_access"
-      ],
-      "retryable": false,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "recordingId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          }
-        },
-        "required": [
-          "recordingId"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "resume": {
-      "description": "Resume a paused visual recording.",
-      "category": "recording",
-      "mode": "write",
-      "permissions": [
-        "origin_access"
-      ],
-      "retryable": false,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "recordingId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          }
-        },
-        "required": [
-          "recordingId"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "stop": {
-      "description": "Stop a visual recording and save a local player with MP4 export.",
-      "category": "recording",
-      "mode": "write",
-      "permissions": [
-        "origin_access"
-      ],
-      "retryable": false,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "recordingId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          }
-        },
-        "required": [
-          "recordingId"
-        ],
-        "additionalProperties": false
-      }
-    },
     "list_tabs": {
       "description": "List Billy-managed tabs; optionally create a blank tab.",
       "category": "tabs",
@@ -122,14 +19,20 @@
       }
     },
     "create_tab": {
-      "description": "Create a blank Billy-managed tab.",
+      "description": "Create a blank Billy-managed tab in the background; set active true to select it.",
       "category": "tabs",
       "mode": "write",
       "permissions": [],
       "retryable": false,
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "default": false,
+            "description": "Select the new tab instead of opening it in the background."
+          }
+        },
         "required": [],
         "additionalProperties": false
       }
@@ -275,7 +178,7 @@
       }
     },
     "screenshot": {
-      "description": "Capture the viewport to a private local image.",
+      "description": "Capture the visible viewport, or the full page with fullViewport true, to a private local image.",
       "category": "inspection",
       "mode": "read",
       "permissions": [
@@ -288,6 +191,11 @@
           "tabId": {
             "type": "integer",
             "minimum": 0
+          },
+          "fullViewport": {
+            "type": "boolean",
+            "default": false,
+            "description": "Capture the entire page, including content outside the visible viewport."
           }
         },
         "required": [
@@ -899,6 +807,48 @@
               "path"
             ]
           }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "scroll": {
+      "description": "Scroll the visible page smoothly without selecting or focusing the tab.",
+      "category": "interaction",
+      "mode": "write",
+      "permissions": [
+        "origin_access"
+      ],
+      "retryable": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deltaY": {
+            "type": "number",
+            "minimum": -10000,
+            "maximum": 10000,
+            "default": 600
+          },
+          "deltaX": {
+            "type": "number",
+            "minimum": -10000,
+            "maximum": 10000,
+            "default": 0
+          },
+          "behavior": {
+            "type": "string",
+            "enum": [
+              "smooth",
+              "instant"
+            ],
+            "default": "smooth"
+          }
+        },
+        "required": [
+          "tabId"
         ],
         "additionalProperties": false
       }
