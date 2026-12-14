@@ -4,10 +4,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'">
 <title>Billy recording</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAYAAACtWK6eAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAALEwAACxMBAJqcGAAAAphJREFUeJzt3EFOw0AQRcEEcf8rwwl4YVCMe+yqdYQciade+CvPx1xfi59/HvIU3NrH2Q8AkwkEgkAgCASCQCAIBIJAIAgEgkAgTH77vPomfdXk784QLggEgUAQCASBQBAIBIFAEAgEgUAQCASBQBAIhM+zH+CNVrdVfjWFl1wQCAKBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAhX2mKtst3iJRcEgkAgCASCQCAIBIJAIAgEgkAgCASCQCAIBMKdt1irbLduyAWBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAgCgWCLdRzbrQtwQSAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgkAg2GLNYbs1kAsCQSAQBAJBIBAEAkEgEAQCQSAQBAJBIBAEAsEWa1+2W//ABYEgEAgCgSAQCAKBIBAIAoEgEAgCgSAQCAKBYIt1H7Zbf+CCQBAIBIFAEAgEgUAQCASBQBAIBIFAEAgEgUCwxeIntlsPFwSSQCAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgi3Wvla3T9Nssd1yQSAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgkAg2GL93hbboTDtebbggkAQCASBQBAIBIFAEAgEgUAQCASBQBAIBIFAuPMW6+ht1dF/f9rzXJILAkEgEAQCQSAQBAJBIBAEAkEgEAQCQSAQBALhSlssWyPezgWBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAgCgTB5j3S3bdW07zvteU7hgkAQCASBQBAIBIFAEAgEgUAQCASBQBAIBIFAmPy7WJfc9rAXFwSCQCAIBIJAIAgEgkAgCASCQCAIBIK31fta/dWRVf43Hi4IJIFAEAgEgUAQCASBQBAIBIFAEAgEgUAQCIRvbUgWsQqKPPsAAAAASUVORK5CYII=">
 <style>
   :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
   body { max-width: 1000px; margin: 32px auto; padding: 0 20px; }
-  h1 { font-size: 24px; }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  .brand-icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; background: #f2f1ec; border: 1px solid #dfded8; border-radius: 14px; corner-shape: squircle; }
+  .brand-icon img { display: block; width: 28px; height: 28px; }
+  h1 { font-size: 24px; line-height: 1.1; letter-spacing: -.6px; margin: 0; }
+  .brand p { margin: 4px 0 0; font-size: 13px; opacity: .65; }
   canvas { display: block; width: 100%; height: auto; background: #111; border-radius: 8px; }
   .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 16px; }
   button { padding: 8px 14px; font: inherit; cursor: pointer; }
@@ -15,7 +20,10 @@
   #message { min-height: 1.5em; }
   .note { font-size: 14px; opacity: .8; }
 </style>
-<h1>Billy recording</h1>
+<header class="brand">
+  <span class="brand-icon"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAYAAACtWK6eAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAALEwAACxMBAJqcGAAAAphJREFUeJzt3EFOw0AQRcEEcf8rwwl4YVCMe+yqdYQciade+CvPx1xfi59/HvIU3NrH2Q8AkwkEgkAgCASCQCAIBIJAIAgEgkAgTH77vPomfdXk784QLggEgUAQCASBQBAIBIFAEAgEgUAQCASBQBAIhM+zH+CNVrdVfjWFl1wQCAKBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAhX2mKtst3iJRcEgkAgCASCQCAIBIJAIAgEgkAgCASCQCAIBMKdt1irbLduyAWBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAgCgWCLdRzbrQtwQSAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgkAg2GLNYbs1kAsCQSAQBAJBIBAEAkEgEAQCQSAQBAJBIBAEAsEWa1+2W//ABYEgEAgCgSAQCAKBIBAIAoEgEAgCgSAQCAKBYIt1H7Zbf+CCQBAIBIFAEAgEgUAQCASBQBAIBIFAEAgEgUCwxeIntlsPFwSSQCAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgi3Wvla3T9Nssd1yQSAIBIJAIAgEgkAgCASCQCAIBIJAIAgEgkAg2GL93hbboTDtebbggkAQCASBQBAIBIFAEAgEgUAQCASBQBAIBIFAuPMW6+ht1dF/f9rzXJILAkEgEAQCQSAQBAJBIBAEAkEgEAQCQSAQBALhSlssWyPezgWBIBAIAoEgEAgCgSAQCAKBIBAIAoEgEAgCgTB5j3S3bdW07zvteU7hgkAQCASBQBAIBIFAEAgEgUAQCASBQBAIBIFAmPy7WJfc9rAXFwSCQCAIBIJAIAgEgkAgCASCQCAIBIK31fta/dWRVf43Hi4IJIFAEAgEgUAQCASBQBAIBIFAEAgEgUAQCIRvbUgWsQqKPPsAAAAASUVORK5CYII=" alt="" width="28" height="28"></span>
+  <div><h1>Billy</h1><p>Recording</p></div>
+</header>
 <canvas id="screen" width="640" height="360" aria-label="Recorded browser tab"></canvas>
 <div class="controls">
   <button id="play" disabled>Play</button>
